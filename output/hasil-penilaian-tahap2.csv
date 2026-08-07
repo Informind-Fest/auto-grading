@@ -1,0 +1,4 @@
+No,Nama Tim,Link GitHub,Status Build,Linter Error,Duplikasi,Poin Penalti,Skor UI/UX (Manual),Skor Akhir Tahap 2
+1,Tim Simulasi SMA 1,https://github.com/Informind-Fest/boilerplate-siswa-pelajar.git,PASS,1,0%,-1,,
+2,Tim Hore React,https://github.com/Informind-Fest/boilerplate-mahasiswa.git,PASS,0,0%,0,,
+3,Tim Error Link,https://github.com/ngawur/repo-gak-ada.git,FAIL,0,0%,-100,,
