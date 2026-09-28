@@ -4,15 +4,15 @@ import { execSync } from 'child_process';
 
 export function analyzeAndGrade(repoPath, statusBuild) {
     let linterErrors = 0;
-    let duplikasi = 0;
-    let poinPenalti = 0;
+    let duplication = 0;
+    let penaltyPoint = 0;
 
     if (statusBuild === 'FAIL') {
         console.log(`Build Failed. (Disqualification)`);
         return {
             linterErrors: 0,
-            duplikasi: '0%',
-            poinPenalti: -100
+            duplication: '0%',
+            penaltyPoint: -100
         };
     }
 
@@ -44,20 +44,20 @@ export function analyzeAndGrade(repoPath, statusBuild) {
     if (fs.existsSync(jscpdReportPath)) {
         try {
             const jscpdData = JSON.parse(fs.readFileSync(jscpdReportPath, 'utf-8'));
-            duplikasi = Math.round(jscpdData.statistics.total.percentage);
+            duplication = Math.round(jscpdData.statistics.total.percentage);
         } catch (err) {
             console.log(`Failed to read: jscpd-report.json`);
         }
     }
 
     // Formula: (1 Linter Error = -1 Point) + (1% Duplication = -1 Point)
-    poinPenalti = -(linterErrors + duplikasi);
+    penaltyPoint = -(linterErrors + duplication);
 
-    console.log(`Result: ${linterErrors} Error Linter | ${duplikasi}% Duplication | Penalty: ${poinPenalti} Poin`);
+    console.log(`Result: ${linterErrors} Error Linter | ${duplication}% Duplication | Penalty: ${penaltyPoint} Poin`);
 
     return {
         linterErrors,
-        duplikasi: `${duplikasi}%`,
-        poinPenalti
+        duplication: `${duplication}%`,
+        penaltyPoint
     };
 }
