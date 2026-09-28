@@ -12,6 +12,7 @@
   "description": "",
   "dependencies": {
     "csv-parser": "^3.2.1",
-    "csv-writer": "^1.6.0"
+    "csv-writer": "^1.6.0",
+    "exceljs": "^4.4.0"
   }
 }

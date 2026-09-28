@@ -1,6 +1,6 @@
 import fs from 'fs';
-import { TEMP_DIR, INPUT_CSV, OUTPUT_CSV, setupDirectories } from './utils/fileManager.js';
-import { getParticipantsFromCSV, generateResultCSV } from './utils/csvHandler.js';
+import { INPUT_CSV, OUTPUT_EXCEL, setupDirectories } from './utils/fileManager.js';
+import { getParticipantsFromCSV, generateResultExcel } from './utils/csvHandler.js';
 import { processRepository } from './core/executor.js';
 import { analyzeAndGrade } from './core/analyzer.js';
 
@@ -33,18 +33,18 @@ async function runAutoGrader() {
 
             const { repoPath, statusBuild } = processRepository(teamName, repoUrl);
 
-            const { linterErrors, duplikasi, poinPenalti } = analyzeAndGrade(repoPath, statusBuild);
+            const { linterErrors, duplication, penaltyPoint } = analyzeAndGrade(repoPath, statusBuild);
 
             finalResults.push({
                 no: no,
                 teamName: teamName,
-                repoUrl: repoUrl,
+                repoUrl: {text: repoUrl, hyperlink: repoUrl},
                 statusBuild: statusBuild,
                 linterErrors: linterErrors,
-                duplikasi: duplikasi,
-                poinPenalti: poinPenalti,
-                skorUIUX: '',
-                skorAkhir: ''
+                duplikasi: duplication,
+                poinPenalti: penaltyPoint,
+                skorUIUX: null,
+                skorAkhir: null
             });
 
             if (fs.existsSync(repoPath)) {
@@ -56,7 +56,7 @@ async function runAutoGrader() {
 
         console.log('\n====================================================');
         console.log('Creating the final report...');
-        await generateResultCSV(OUTPUT_CSV, finalResults);
+        await generateResultExcel(OUTPUT_EXCEL, finalResults);
         
         setupDirectories();
         
