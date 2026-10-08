@@ -31,20 +31,22 @@ async function runAutoGrader() {
                 continue;
             }
 
-            const { repoPath, statusBuild } = processRepository(teamName, repoUrl);
+            const { repoPath, statusBuild, category } = processRepository(teamName, repoUrl);
 
-            const { linterErrors, duplication, penaltyPoint } = analyzeAndGrade(repoPath, statusBuild);
+            const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, category);
+
+            if (rawMetrics) {
+                console.log(`\n=== METRICS REPORT: [${teamName}] ===`);
+                console.log(JSON.stringify({ category, finalScore, ...rawMetrics }, null, 2));
+            }
 
             finalResults.push({
                 no: no,
                 teamName: teamName,
+                category: category,
                 repoUrl: {text: repoUrl, hyperlink: repoUrl},
                 statusBuild: statusBuild,
-                linterErrors: linterErrors,
-                duplikasi: duplication,
-                poinPenalti: penaltyPoint,
-                skorUIUX: null,
-                skorAkhir: null
+                machineScore: finalScore
             });
 
             if (fs.existsSync(repoPath)) {

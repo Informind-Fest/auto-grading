@@ -10,6 +10,7 @@ export function processRepository(teamName, repoUrl) {
     const repoPath = path.join(TEMP_DIR, safeTeamName);
     
     let statusBuild = 'FAIL';
+    let category = 'vanilla'
 
     try {
         console.log(`Cloning Repository...`);
@@ -25,9 +26,22 @@ export function processRepository(teamName, repoUrl) {
 
             if (fs.existsSync(packageJsonPath)) {
                 const packageData = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
+                const allDeps = { ...packageData.dependencies, ...packageData.devDependencies };
+                
+                const isReactProject = allDeps['react'] || allDeps['react-dom'] || allDeps['next'];
+
+                if (isReactProject) {
+                    category = 'react';
+                    console.log(`[Auto-Detect] Framework React ditemukan.`);
+                } else {
+                    console.log(`[Auto-Detect] Vanilla JS ditemukan.`);
+                }
+
                 if (packageData.scripts && packageData.scripts.build) {
                     hasBuildScript = true;
                 }
+            } else {
+                console.log(`[Auto-Detect] Tidak ada package.json, diasumsikan Vanilla JS murni.`);
             }
 
             if (hasBuildScript) {
@@ -42,7 +56,7 @@ export function processRepository(teamName, repoUrl) {
             console.log(`Build Status: FAIL`);
         }
 
-        return { success: true, repoPath, statusBuild };
+        return { success: true, repoPath, statusBuild, category };
 
     } catch (error) {
         console.log(`FAILED: Process stoped!`);

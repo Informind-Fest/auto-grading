@@ -25,15 +25,11 @@ export async function generateResultExcel(outputPath, dataArray) {
   sheet.columns = [
     { header: "No", key: "no", width: 5 },
     { header: "Nama Tim", key: "teamName", width: 25 },
+    { header: "Kategori", key: "category", width: 15 },
     { header: "Link GitHub", key: "repoUrl", width: 45 },
     { header: "Status Build", key: "statusBuild", width: 15 },
-    { header: "Linter Error", key: "linterErrors", width: 15 },
-    { header: "Duplikasi", key: "duplikasi", width: 15 },
-    { header: "Poin Penalti", key: "poinPenalti", width: 15 },
-    { header: "Skor UI/UX (Manual)", key: "skorUIUX", width: 25 },
-    { header: "Skor Akhir Tahap 2", key: "skorAkhir", width: 25 },
+    { header: "Skor Akhir (Mesin)", key: "machineScore", width: 25 },
   ];
-
   sheet.addRows(dataArray);
 
   const headerRow = sheet.getRow(1);
@@ -55,22 +51,7 @@ export async function generateResultExcel(outputPath, dataArray) {
     };
   });
 
-  sheet.eachRow((row, rowNumber) => {
-    if (rowNumber > 1) {
-      const INITIAL_SCORE = 100;
-      const CLEAN_CODE_WEIGHT = 0.7; // 70%
-      const UI_UX_WEIGHT = 0.3; // 30%
-
-      const uiuxCell = `H${rowNumber}`;
-      const penaltyCell = `G${rowNumber}`;
-
-      row.getCell("skorAkhir").value = {
-        formula: `IF(${uiuxCell}="", (${INITIAL_SCORE}+${penaltyCell})*${CLEAN_CODE_WEIGHT}, ((${INITIAL_SCORE}+${penaltyCell})*${CLEAN_CODE_WEIGHT}) + (${uiuxCell}*${UI_UX_WEIGHT}))`,
-      };
-
-      row.getCell("skorAkhir").value = 0
-    }
-
+  sheet.eachRow((row) => {
     row.eachCell((c) => {
       c.border = {
         top: { style: "thin" },
