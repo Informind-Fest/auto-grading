@@ -1,0 +1,67 @@
+export const GRADING_CONFIG = {
+    hardGates: {
+        requireBuild: true,
+        requireDepInstall: true,
+        requireAppStart: true,
+        maxEslintFatal: 0,
+        requireValidSubmission: true
+    },
+
+    universal: {
+        weights: {
+            duplication: 20,
+            complexity: 25,
+            functionSize: 10,
+            nestingDepth: 10,
+            architecture: 10,
+            webQuality: 10,
+            deadCode: 5
+        },
+        rules: {
+            duplication: {
+                maxTolerance: 3,         // Toleransi duplikasi 3%
+                severeThreshold: 35,     // Di atas 35% masuk indikasi plagiarisme/flagging
+                penaltyPerPercent: 2     // -2 Poin per 1% kelebihan
+            },
+            complexity: {
+                safeMax: 5,              // Cyclomatic max 5 per fungsi
+                penaltyPerPoint: 2       // -2 Poin per kelebihan poin kompleksitas
+            },
+            functionSize: {
+                idealMaxLoc: 40,         // Maksimal 40 baris per fungsi wajar
+                penaltyPer10Lines: 1     // -1 Poin setiap kelebihan 10 baris
+            },
+            nestingDepth: {
+                maxDepth: 3,             // Maksimal nesting 3 level (if dalam if dalam if)
+                penaltyPerDepth: 3       // -3 Poin per kelebihan level
+            },
+            architecture: {
+                circularDepPenalty: 10,  // -10 Poin langsung jika ada circular
+                maxCoupling: 15          // Maksimal import dependencies per file
+            },
+            deadCode: {
+                penaltyPerItem: 1        // -1 Poin per unused variable/file
+            }
+        }
+    },
+
+    technologies: {
+        react: {
+            rules: {
+                godComponentThresholds: {
+                    minLoc: 250,         
+                    minHooks: 5,         
+                    minDependencies: 10  
+                },
+                riskPenalty: 5           // -5 Poin per komponen yang memenuhi ketiga syarat di atas
+            }
+        },
+        vanilla: {
+            rules: {
+                inlineHandlersPenalty: 2, // -2 Poin per atribut onclick/style di HTML
+                globalPollutionPenalty: 3,// -3 Poin per variabel/fungsi tanpa scope module
+                domQueryInLoopPenalty: 5  // -5 Poin fatal jika querySelector ada di dalam for/while
+            }
+        }
+    }
+};

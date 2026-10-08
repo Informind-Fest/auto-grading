@@ -13,6 +13,10 @@
   "dependencies": {
     "csv-parser": "^3.2.1",
     "csv-writer": "^1.6.0",
-    "exceljs": "^4.4.0"
+    "esbuild": "^0.28.2",
+    "exceljs": "^4.4.0",
+    "glob": "^13.0.6",
+    "madge": "^8.0.0",
+    "typhonjs-escomplex": "^0.1.0"
   }
 }
