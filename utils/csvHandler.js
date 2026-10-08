@@ -25,6 +25,7 @@ export async function generateResultExcel(outputPath, dataArray) {
   sheet.columns = [
     { header: "No", key: "no", width: 5 },
     { header: "Nama Tim", key: "teamName", width: 25 },
+    { header: "Waktu Submit", key: "timestamp", width: 15 },
     { header: "Kategori", key: "category", width: 15 },
     { header: "Link GitHub", key: "repoUrl", width: 45 },
     { header: "Status Build", key: "statusBuild", width: 15 },
@@ -51,14 +52,18 @@ export async function generateResultExcel(outputPath, dataArray) {
     };
   });
 
-  sheet.eachRow((row) => {
-    row.eachCell((c) => {
+  sheet.eachRow((row, rowNumber) => {
+    row.eachCell((c, colNumber) => {
       c.border = {
         top: { style: "thin" },
         left: { style: "thin" },
         right: { style: "thin" },
         bottom: { style: "thin" },
       };
+
+      if (rowNumber > 1 && colNumber === 7) {
+        c.numFmt = '0.0000';
+      }
     });
   });
 
