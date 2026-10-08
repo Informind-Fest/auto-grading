@@ -39,8 +39,11 @@ export const GRADING_CONFIG = {
                 circularDepPenalty: 10,  // -10 Poin langsung jika ada circular
                 maxCoupling: 15          // Maksimal import dependencies per file
             },
+            webQuality: {
+                penaltyPerIssue: 2       // Placeholder V2
+            },
             deadCode: {
-                penaltyPerItem: 1        // -1 Poin per unused variable/file
+                penaltyPerItem: 1        // Placeholder V2
             }
         }
     },
@@ -53,7 +56,7 @@ export const GRADING_CONFIG = {
                     minHooks: 5,         
                     minDependencies: 10  
                 },
-                riskPenalty: 5           // -5 Poin per komponen yang memenuhi ketiga syarat di atas
+                riskPenalty: 5
             }
         },
         vanilla: {

@@ -31,52 +31,75 @@ export async function analyzeAndGrade(
   rawMetrics.universal.duplicationPercent = duplicationPercent;
 
   const uRules = GRADING_CONFIG.universal.rules;
+  const uWeights = GRADING_CONFIG.universal.weights;
 
-  const dupTol = uRules.duplication?.maxTolerance || 3;
-  const dupPen = uRules.duplication?.penaltyPerPercent || 2;
+  const locDivisor = Math.max(1, totalLoc / 100);
+
+  const dupTol = uRules.duplication?.maxTolerance;
+  const dupPen = uRules.duplication?.penaltyPerPercent;
   const dupPenalty = Math.max(0, duplicationPercent - dupTol) * dupPen;
+  const scoreDup = Math.max(0, uWeights.duplication - dupPenalty);
 
-  let compPenalty = 0;
-  let sizePenalty = 0;
+  let compPenaltyRaw = 0;
+  let sizePenaltyRaw = 0;
 
   const isUniversalFunctionsExist =
     rawMetrics.universal.functions && rawMetrics.universal.functions.length > 0;
-
   if (isUniversalFunctionsExist) {
     rawMetrics.universal.functions.forEach((f) => {
-      const isComplexityExist = f.complexity > uRules.complexity.safeMax;
-      const isLocHasMore = f.loc > uRules.functionSize.idealMaxLoc;
+      const isComplexityNotSafe = f.complexity > uRules.complexity.safeMax;
+      const isNotLocNotIdeal = f.loc > uRules.functionSize.idealMaxLoc;
 
-      if (isComplexityExist) {
-        compPenalty +=
+      if (isComplexityNotSafe) {
+        compPenaltyRaw +=
           (f.complexity - uRules.complexity.safeMax) *
           uRules.complexity.penaltyPerPoint;
       }
-      if (isLocHasMore) {
-        sizePenalty +=
+      if (isNotLocNotIdeal) {
+        sizePenaltyRaw +=
           Math.floor((f.loc - uRules.functionSize.idealMaxLoc) / 10) *
           uRules.functionSize.penaltyPer10Lines;
       }
     });
   }
 
-  const nestingPenalty =
+  const scoreComp = Math.max(
+    0,
+    uWeights.complexity - compPenaltyRaw / locDivisor,
+  );
+  const scoreSize = Math.max(
+    0,
+    uWeights.functionSize - sizePenaltyRaw / locDivisor,
+  );
+
+  const nestingPenaltyRaw =
     rawMetrics.universal.nestingViolations *
     uRules.nestingDepth.penaltyPerDepth;
+  const scoreNesting = Math.max(
+    0,
+    uWeights.nestingDepth - nestingPenaltyRaw / locDivisor,
+  );
 
-  const archPenalty =
+  const archPenaltyRaw =
     rawMetrics.universal.circularDependencies *
       uRules.architecture.circularDepPenalty +
     rawMetrics.universal.highCouplingFiles * 2;
+  const scoreArch = Math.max(
+    0,
+    uWeights.architecture - archPenaltyRaw / locDivisor,
+  );
 
-  let techPenalty = 0;
+  const scoreWeb = uWeights.webQuality;
+  const scoreDeadCode = uWeights.deadCode;
+
+  let techPenaltyRaw = 0;
   if (isReact) {
-    techPenalty =
+    techPenaltyRaw =
       rawMetrics.technology.react.godComponents *
       GRADING_CONFIG.technologies.react.rules.riskPenalty;
   } else if (isVanilla) {
     const vRules = GRADING_CONFIG.technologies.vanilla.rules;
-    techPenalty =
+    techPenaltyRaw =
       rawMetrics.technology.vanilla.inlineHandlers *
         vRules.inlineHandlersPenalty +
       rawMetrics.technology.vanilla.globalPollutions *
@@ -84,20 +107,19 @@ export async function analyzeAndGrade(
       rawMetrics.technology.vanilla.domQueriesInLoop *
         vRules.domQueryInLoopPenalty;
   }
+  const scoreTech = Math.max(0, 10 - techPenaltyRaw / locDivisor);
 
-  const totalPenalty =
-    dupPenalty +
-    compPenalty +
-    sizePenalty +
-    nestingPenalty +
-    archPenalty +
-    techPenalty;
+  const totalScore =
+    scoreDup +
+    scoreComp +
+    scoreSize +
+    scoreNesting +
+    scoreArch +
+    scoreWeb +
+    scoreDeadCode +
+    scoreTech;
 
-  const locDivisor = Math.max(1, totalLoc / 100);
-  const defectDensity = totalPenalty / locDivisor;
-
-  let finalScore = (100 - defectDensity) / 100;
-
+  let finalScore = totalScore / 100;
   finalScore = Math.max(0, finalScore);
   finalScore = parseFloat(finalScore.toFixed(4));
 

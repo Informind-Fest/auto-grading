@@ -30,10 +30,23 @@ async function runAutoGrader() {
                 console.log(`\nSKIP: [${teamName}] didnt have Github Link.`);
                 continue;
             }
+            
+            let category = 'react';
+            let submitTime = '-';
+            for (const key in p) {
+                const lowerKey = key.trim().toLowerCase();
+                if (lowerKey.includes('category')) {
+                    category = p[key].trim().toLowerCase();
+                }
+                if (lowerKey.includes('timestamp')) {
+                    submitTime = p[key].trim();
+                }
+            }
 
-            const { repoPath, statusBuild, category } = processRepository(teamName, repoUrl);
+            const { repoPath, statusBuild, category: detectedCategory } = processRepository(teamName, repoUrl);
+            const finalCategory = (category !== 'react' && category !== 'vanilla') ? detectedCategory : category;
 
-            const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, category);
+            const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, finalCategory);
 
             if (rawMetrics) {
                 console.log(`\n=== METRICS REPORT: [${teamName}] ===`);
@@ -43,7 +56,8 @@ async function runAutoGrader() {
             finalResults.push({
                 no: no,
                 teamName: teamName,
-                category: category,
+                timestamp: submitTime,
+                category: finalCategory,
                 repoUrl: {text: repoUrl, hyperlink: repoUrl},
                 statusBuild: statusBuild,
                 machineScore: finalScore
