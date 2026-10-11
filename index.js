@@ -31,12 +31,12 @@ async function runAutoGrader() {
                 continue;
             }
             
-            let category = 'react';
+            let csvCategory = null;
             let submitTime = '-';
             for (const key in p) {
                 const lowerKey = key.trim().toLowerCase();
                 if (lowerKey.includes('category')) {
-                    category = p[key].trim().toLowerCase();
+                    csvCategory = p[key].trim().toLowerCase();
                 }
                 if (lowerKey.includes('timestamp')) {
                     submitTime = p[key].trim();
@@ -44,13 +44,15 @@ async function runAutoGrader() {
             }
 
             const { repoPath, statusBuild, category: detectedCategory } = processRepository(teamName, repoUrl);
-            const finalCategory = (category !== 'react' && category !== 'vanilla') ? detectedCategory : category;
+
+            const isValidCsvCategory = csvCategory === 'react' || csvCategory === 'vanilla';
+            const finalCategory = isValidCsvCategory ? csvCategory : detectedCategory;
 
             const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, finalCategory);
 
             if (rawMetrics) {
                 console.log(`\n=== METRICS REPORT: [${teamName}] ===`);
-                console.log(JSON.stringify({ category, finalScore, ...rawMetrics }, null, 2));
+                console.log(JSON.stringify({ finalCategory, finalScore, ...rawMetrics }, null, 2));
             }
 
             finalResults.push({

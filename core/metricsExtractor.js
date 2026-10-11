@@ -5,27 +5,130 @@ import escomplex from "typhonjs-escomplex";
 import madge from "madge";
 import * as esbuild from "esbuild";
 
+import { parse } from "@babel/parser";
+import traverseModule from "@babel/traverse";
+
+const traverse =
+  typeof traverseModule === "function"
+    ? traverseModule
+    : traverseModule.default;
+
 import { GRADING_CONFIG } from "../config/gradingConfig.js";
 
-const FILES_TO_READ = "src/**/*.{js,jsx,ts,tsx,html}";
+const FILES_TO_READ = "src/**/*.{js,jsx,ts,tsx,html,css}";
 
-/**
- * ENGINE 1: AST & Syntax Crawler
- * Mengekstrak metrik Universal (Complexity, Function Size) & Tech-Specific (React/Vanilla)
- */
+function analyzeHtml(sourceCode) {
+  const noComments = sourceCode.replace(/<!--[\s\S]*?-->/g, "");
+  const imageTags = noComments.match(/<img\b[^>]*>/gi) || [];
+  const missingAlt = imageTags.filter((tag) => !/\balt\s*=/i.test(tag)).length;
+  const ids = [...noComments.matchAll(/\bid\s*=\s*(["'])(.*?)\1/gi)].map(
+    (match) => match[2],
+  );
+  const counts = new Map();
+  for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+  let duplicateIds = 0;
+  for (const count of counts.values()) duplicateIds += Math.max(0, count - 1);
+  return { missingAlt, duplicateIds };
+}
+
+function analyzeCss(sourceCode) {
+  const withoutComments = sourceCode.replace(/\/\*[\s\S]*?\*\//g, "");
+  const cssImportantCount = (withoutComments.match(/!\s*important\b/gi) || [])
+    .length;
+  return { cssImportantCount };
+}
+
+function analyzeWithBabel(sourceCode, ext) {
+  let nestingViolations = 0;
+  let deadCodeCandidates = 0;
+  const maxDepthRule = GRADING_CONFIG.universal.rules.nestingDepth.maxDepth;
+
+  try {
+    const plugins = ["jsx"];
+    if (ext === ".ts" || ext === ".tsx") plugins.push("typescript");
+
+    const ast = parse(sourceCode, {
+      sourceType: "unambiguous",
+      plugins: plugins,
+      errorRecovery: false,
+    });
+
+    traverse(ast, {
+      Scopable(path) {
+        const bindings = Object.entries(path.scope.bindings);
+        for (const [name, binding] of bindings) {
+          if (
+            !binding.referenced &&
+            binding.referencePaths.length === 0 &&
+            !name.startsWith("_")
+          ) {
+            let isExported = false;
+            let curr = binding.path;
+            while (curr) {
+              if (curr.isExportDeclaration && curr.isExportDeclaration()) {
+                isExported = true;
+                break;
+              }
+              curr = curr.parentPath;
+            }
+            if (!isExported) deadCodeCandidates++;
+          }
+        }
+      },
+
+      enter(path) {
+        if (
+          [
+            "IfStatement",
+            "ForStatement",
+            "WhileStatement",
+            "DoWhileStatement",
+            "SwitchStatement",
+          ].includes(path.node.type)
+        ) {
+          let depth = 0;
+          let curr = path.parentPath;
+          while (curr) {
+            if (
+              [
+                "IfStatement",
+                "ForStatement",
+                "WhileStatement",
+                "DoWhileStatement",
+                "SwitchStatement",
+              ].includes(curr.node.type)
+            ) {
+              depth++;
+            }
+            curr = curr.parentPath;
+          }
+          if (depth > maxDepthRule) {
+            nestingViolations++;
+          }
+        }
+      },
+    });
+  } catch (e) {
+    // Abaikan jika Babel gagal parse (Misal syntax error fatal)
+  }
+  return { nestingViolations, deadCodeCandidates };
+}
+
 function analyzeSyntaxAndTech(repoPath, category) {
   const rawData = {
     totalLoc: 0,
     universal: {
-      functions: [], // { name, loc, complexity }
+      functions: [],
       deadCodeCandidates: 0,
       estimatedNestingViolations: 0,
+      webQualityIssues: 0, // <--- Metrik Baru
     },
     react: {
       godComponents: 0,
     },
     vanilla: {
-      inlineHandlers: 0,
+      inlineEvents: 0,
+      inlineStyles: 0,
       globalPollutions: 0,
       domQueriesInLoop: 0,
     },
@@ -36,10 +139,8 @@ function analyzeSyntaxAndTech(repoPath, category) {
     ignore: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/*.min.js"],
     absolute: true,
   });
-  
-  const isFilesEmpty = files.length === 0;
 
-  if (isFilesEmpty) {
+  if (files.length === 0) {
     files = globSync("**/*.{js,jsx,ts,tsx,html}", {
       cwd: repoPath,
       ignore: [
@@ -62,17 +163,29 @@ function analyzeSyntaxAndTech(repoPath, category) {
     const isVanilla = category === "vanilla";
     const isReact = category === "react";
     const isHtml = ext === ".html";
+    const isCss = ext === ".css";
     const isJsOrTs = [".js", ".jsx", ".ts", ".tsx"].includes(ext);
 
-    // --- A. VANILLA JS HTML SCANNER ---
+    // --- A. WEB QUALITY SENSOR AKTIF ---
+    if (isHtml) {
+      const htmlIssues = analyzeHtml(sourceCode);
+      rawData.universal.webQualityIssues +=
+        htmlIssues.missingAlt + htmlIssues.duplicateIds;
+    }
+    if (isCss) {
+      const cssIssues = analyzeCss(sourceCode);
+      rawData.universal.webQualityIssues += cssIssues.cssImportantCount;
+    }
+
     if (isVanilla && isHtml) {
-      const inlineMatches = sourceCode.match(/(\bonclick=|\bstyle=)/gi);
-      if (inlineMatches) rawData.vanilla.inlineHandlers += inlineMatches.length;
-      return;
+      const eventMatches = sourceCode.match(/\bon[a-z]+=/gi);
+      if (eventMatches) rawData.vanilla.inlineEvents += eventMatches.length;
+
+      const styleMatches = sourceCode.match(/\bstyle=/gi);
+      if (styleMatches) rawData.vanilla.inlineStyles += styleMatches.length;
     }
 
     if (isJsOrTs) {
-      // 1. Tech-Specific: React God Component Analyzer
       if (isReact) {
         const importsCount = (sourceCode.match(/^import\s/gm) || []).length;
         const hooksCount = (
@@ -83,14 +196,13 @@ function analyzeSyntaxAndTech(repoPath, category) {
 
         if (
           loc > thresholds.minLoc &&
-          importsCount >= thresholds.minDependencies &&
+          importsCount >= thresholds.minImports &&
           hooksCount >= thresholds.minHooks
         ) {
           rawData.react.godComponents++;
         }
       }
 
-      // 2. Tech-Specific: Vanilla JS Bad Practices
       if (isVanilla) {
         const isGlobalVar = /^(var|let|const)\s+[a-zA-Z0-9_]+\s*=/m.test(
           sourceCode,
@@ -100,19 +212,12 @@ function analyzeSyntaxAndTech(repoPath, category) {
             sourceCode,
           );
 
-        // Deteksi var/let global (di luar function) - Aproksimasi kasar via regex
         if (isGlobalVar) rawData.vanilla.globalPollutions++;
-
-        // Deteksi DOM query di dalam loop (for/while)
-        if (isDomQueryInLoop) {
-          rawData.vanilla.domQueriesInLoop++;
-        }
+        if (isDomQueryInLoop) rawData.vanilla.domQueriesInLoop++;
       }
 
-      // 3. Universal: AST Parsing untuk Complexity & Function Size
       try {
         let codeToParse = sourceCode;
-
         if (ext === ".ts" || ext === ".tsx" || ext === ".jsx") {
           const transformResult = esbuild.transformSync(sourceCode, {
             loader: ext === ".tsx" ? "tsx" : ext === ".ts" ? "ts" : "jsx",
@@ -131,41 +236,22 @@ function analyzeSyntaxAndTech(repoPath, category) {
           });
         });
       } catch (error) {
-        // Fallback jika parser gagal (misal file berisi syntax error fatal)
-        // Kita catat file ini sebagai 1 fungsi besar sebagai penalti natural
-        rawData.universal.functions.push({
-          name: "unparsed_module",
-          complexity: 5,
-          loc: loc,
-        });
+        console.log(
+          `[Warning] Parser gagal membedah file: ${path.basename(file)}`,
+        );
       }
 
-      // 4. Universal: Estimasi Nesting Depth (Pendeteksian kurung kurawal bersarang)
-      const maxDepthRule = GRADING_CONFIG.universal.rules.nestingDepth.maxDepth;
-      let currentDepth = 0;
-      let maxDepthInFile = 0;
-
-      for (let char of sourceCode) {
-        if (char === "{") currentDepth++;
-        if (char === "}") currentDepth--;
-        if (currentDepth > maxDepthInFile) maxDepthInFile = currentDepth;
-      }
-
-      // Asumsi: Class/Function/If dasar memakan 2 depth. Lebih dari itu = nesting kotor
-      if (maxDepthInFile > maxDepthRule + 2) {
-        rawData.universal.estimatedNestingViolations +=
-          maxDepthInFile - (maxDepthRule + 2);
-      }
+      // --- B. PENGGUNAAN AST BABEL UNTUK NESTING & DEAD CODE ---
+      const babelMetrics = analyzeWithBabel(sourceCode, ext);
+      rawData.universal.estimatedNestingViolations +=
+        babelMetrics.nestingViolations;
+      rawData.universal.deadCodeCandidates += babelMetrics.deadCodeCandidates;
     }
   });
 
   return rawData;
 }
 
-/**
- * ENGINE 2: Architecture & Coupling Scanner
- * Mengekstrak dependency graph untuk mencari Circular Dependency
- */
 async function analyzeArchitecture(repoPath) {
   const rawArch = {
     circularDependencies: 0,
@@ -178,18 +264,13 @@ async function analyzeArchitecture(repoPath) {
       fileExtensions: ["js", "jsx", "ts", "tsx"],
     });
 
-    // Hitung Circular Dependency murni
     const circular = res.circular();
     rawArch.circularDependencies = circular.length;
 
-    // Hitung file dengan coupling terlalu tinggi
     const obj = res.obj();
     const maxDep = GRADING_CONFIG.universal.rules.architecture.maxCoupling;
-
     for (const file in obj) {
-      if (obj[file].length > maxDep) {
-        rawArch.highCouplingFiles++;
-      }
+      if (obj[file].length > maxDep) rawArch.highCouplingFiles++;
     }
   } catch (error) {
     console.log(`[Warning] Madge gagal membaca arsitektur: ${error.message}`);
@@ -198,15 +279,10 @@ async function analyzeArchitecture(repoPath) {
   return rawArch;
 }
 
-/**
- * MAIN ORCHESTRATOR
- * Menggabungkan semua data mentah untuk dikirim ke Scoring Engine
- */
 export async function extractAllMetrics(repoPath, category) {
   console.log(
     `\n[Extractor] Memindai repositori (${category.toUpperCase()})...`,
   );
-
   const syntaxData = analyzeSyntaxAndTech(repoPath, category);
   const archData = await analyzeArchitecture(repoPath);
 
@@ -217,7 +293,8 @@ export async function extractAllMetrics(repoPath, category) {
       nestingViolations: syntaxData.universal.estimatedNestingViolations,
       circularDependencies: archData.circularDependencies,
       highCouplingFiles: archData.highCouplingFiles,
-      deadCodeCandidates: 0, // Akan diisi jika kita mengaktifkan depcheck
+      deadCodeCandidates: syntaxData.universal.deadCodeCandidates, // Telah di-update
+      webQualityIssues: syntaxData.universal.webQualityIssues, // Telah di-update
     },
     technology: {
       react: syntaxData.react,

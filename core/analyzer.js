@@ -1,8 +1,66 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
-import { execSync } from "child_process";
+import { fileURLToPath } from "url";
+import { execFileSync } from "child_process";
 import { extractAllMetrics } from "./metricsExtractor.js";
 import { GRADING_CONFIG } from "../config/gradingConfig.js";
+
+const MAX_QUALITY_CODE = 100; // The higher the value, the healthier the code.
+const GRADER_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+
+function runTrustedJscpd(repoPath) {
+  try {
+    const packageJsonPath = path.join(
+      GRADER_ROOT,
+      "node_modules",
+      "jscpd",
+      "package.json",
+    );
+    if (!fs.existsSync(packageJsonPath)) return 0;
+
+    const jscpdPackage = JSON.parse(fs.readFileSync(packageJsonPath, "utf8"));
+    const binPath =
+      typeof jscpdPackage.bin === "string"
+        ? jscpdPackage.bin
+        : jscpdPackage.bin?.jscpd;
+    if (!binPath) return 0;
+
+    const cliPath = path.resolve(path.dirname(packageJsonPath), binPath);
+    const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), "grader-jscpd-"));
+    const reportPath = path.join(reportDir, "jscpd-report.json");
+
+    execFileSync(
+      process.execPath,
+      [
+        cliPath,
+        repoPath,
+        "--reporters",
+        "json",
+        "--output",
+        reportDir,
+        "--pattern",
+        "**/*.{js,jsx,ts,tsx,html,css}",
+        "--ignore",
+        "**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/*.min.js",
+      ],
+      { cwd: GRADER_ROOT, stdio: "ignore", timeout: 60000, windowsHide: true },
+    );
+
+    if (fs.existsSync(reportPath)) {
+      const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      const percentage = report?.statistics?.total?.percentage || 0;
+      fs.rmSync(reportDir, { recursive: true, force: true });
+      return Math.round(percentage);
+    }
+  } catch (e) {
+    console.log(`[Analyzer] Trusted JSCPD terabaikan/gagal.`);
+  }
+  return 0;
+}
 
 export async function analyzeAndGrade(
   repoPath,
@@ -15,101 +73,114 @@ export async function analyzeAndGrade(
   const isReact = category === "react" && rawMetrics.technology.react;
   const isVanilla = category === "vanilla" && rawMetrics.technology.vanilla;
 
-  const totalLoc = rawMetrics.totalLoc || 0;
-
-  let duplicationPercent = 0;
-  try {
-    execSync(`npm run jscpd:grader`, { cwd: repoPath, stdio: "ignore" });
-    const jscpdPath = path.join(repoPath, "jscpd-report.json");
-    if (fs.existsSync(jscpdPath)) {
-      const jscpdData = JSON.parse(fs.readFileSync(jscpdPath, "utf-8"));
-      duplicationPercent = Math.round(jscpdData.statistics.total.percentage);
-    }
-  } catch (e) {
-    console.log(`[Analyzer] JSCPD terabaikan atau gagal.`);
-  }
+  let duplicationPercent = runTrustedJscpd(repoPath);
   rawMetrics.universal.duplicationPercent = duplicationPercent;
 
   const uRules = GRADING_CONFIG.universal.rules;
   const uWeights = GRADING_CONFIG.universal.weights;
 
-  const locDivisor = Math.max(1, totalLoc / 100);
+  // DUPLICATION (20 Point)
+  const dupTol = uRules.duplication.maxTolerance;
+  const dupPen = uRules.duplication.penaltyPerPercent;
 
-  const dupTol = uRules.duplication?.maxTolerance;
-  const dupPen = uRules.duplication?.penaltyPerPercent;
-  const dupPenalty = Math.max(0, duplicationPercent - dupTol) * dupPen;
-  const scoreDup = Math.max(0, uWeights.duplication - dupPenalty);
+  let qDup =
+    MAX_QUALITY_CODE - Math.max(0, duplicationPercent - dupTol) * dupPen;
+  qDup = Math.max(0, Math.min(MAX_QUALITY_CODE, qDup));
 
-  let compPenaltyRaw = 0;
-  let sizePenaltyRaw = 0;
+  const scoreDup = (qDup / MAX_QUALITY_CODE) * uWeights.duplication;
 
-  const isUniversalFunctionsExist =
-    rawMetrics.universal.functions && rawMetrics.universal.functions.length > 0;
-  if (isUniversalFunctionsExist) {
-    rawMetrics.universal.functions.forEach((f) => {
-      const isComplexityNotSafe = f.complexity > uRules.complexity.safeMax;
-      const isNotLocNotIdeal = f.loc > uRules.functionSize.idealMaxLoc;
+  // COMPLEXITY (25 Point) & FUNCTION SIZE (10 Point)
+  let totalFuncs = rawMetrics.universal.functions.length || 1;
+  let badCompCount = 0;
+  let compExcess = 0;
+  let badSizeCount = 0;
+  let sizeExcess = 0;
 
-      if (isComplexityNotSafe) {
-        compPenaltyRaw +=
-          (f.complexity - uRules.complexity.safeMax) *
-          uRules.complexity.penaltyPerPoint;
-      }
-      if (isNotLocNotIdeal) {
-        sizePenaltyRaw +=
-          Math.floor((f.loc - uRules.functionSize.idealMaxLoc) / 10) *
-          uRules.functionSize.penaltyPer10Lines;
-      }
-    });
-  }
+  rawMetrics.universal.functions.forEach((f) => {
+    if (f.complexity > uRules.complexity.safeMax) {
+      badCompCount++;
+      compExcess += f.complexity - uRules.complexity.safeMax;
+    }
+    if (f.loc > uRules.functionSize.idealMaxLoc) {
+      badSizeCount++;
+      sizeExcess += Math.floor((f.loc - uRules.functionSize.idealMaxLoc) / uRules.functionSize.excessBlockSize);
+    }
+  });
 
-  const scoreComp = Math.max(
-    0,
-    uWeights.complexity - compPenaltyRaw / locDivisor,
-  );
-  const scoreSize = Math.max(
-    0,
-    uWeights.functionSize - sizePenaltyRaw / locDivisor,
-  );
+  let compRatioPenalty = (badCompCount / totalFuncs) * uRules.complexity.ratioPenaltyMax;
+  let qComp =
+    MAX_QUALITY_CODE -
+    compRatioPenalty -
+    compExcess * uRules.complexity.penaltyPerPoint;
+  qComp = Math.max(0, Math.min(MAX_QUALITY_CODE, qComp));
 
-  const nestingPenaltyRaw =
+  const scoreComp = (qComp / MAX_QUALITY_CODE) * uWeights.complexity;
+
+  let sizeRatioPenalty = (badSizeCount / totalFuncs) * uRules.functionSize.ratioPenaltyMax;
+  let qSize =
+    MAX_QUALITY_CODE -
+    sizeRatioPenalty -
+    sizeExcess * uRules.functionSize.penaltyPer10Lines;
+  qSize = Math.max(0, Math.min(MAX_QUALITY_CODE, qSize));
+
+  const scoreSize = (qSize / MAX_QUALITY_CODE) * uWeights.functionSize;
+
+  // NESTING DEPTH (10 Point)
+  let nestingPen =
     rawMetrics.universal.nestingViolations *
     uRules.nestingDepth.penaltyPerDepth;
-  const scoreNesting = Math.max(
-    0,
-    uWeights.nestingDepth - nestingPenaltyRaw / locDivisor,
-  );
+  let qNesting = MAX_QUALITY_CODE - nestingPen;
+  qNesting = Math.max(0, Math.min(MAX_QUALITY_CODE, qNesting));
 
-  const archPenaltyRaw =
+  const scoreNesting = (qNesting / MAX_QUALITY_CODE) * uWeights.nestingDepth;
+
+  // ARCHITECTURE (10 Point)
+  let archPen =
     rawMetrics.universal.circularDependencies *
       uRules.architecture.circularDepPenalty +
     rawMetrics.universal.highCouplingFiles * 2;
-  const scoreArch = Math.max(
-    0,
-    uWeights.architecture - archPenaltyRaw / locDivisor,
-  );
+  let qArch = MAX_QUALITY_CODE - archPen;
+  qArch = Math.max(0, Math.min(MAX_QUALITY_CODE, qArch));
 
-  const scoreWeb = uWeights.webQuality;
-  const scoreDeadCode = uWeights.deadCode;
+  const scoreArch = (qArch / MAX_QUALITY_CODE) * uWeights.architecture;
 
-  let techPenaltyRaw = 0;
+  // WEB QUALITY & DEAD CODE
+  const webIssues = rawMetrics.universal.webQualityIssues || 0;
+  let qWeb = MAX_QUALITY_CODE - webIssues * uRules.webQuality.penaltyPerIssue;
+  qWeb = Math.max(0, Math.min(MAX_QUALITY_CODE, qWeb));
+
+  const scoreWeb = (qWeb / MAX_QUALITY_CODE) * uWeights.webQuality;
+
+  const deadCodeCount = rawMetrics.universal.deadCodeCandidates || 0;
+  let qDeadCode =
+    MAX_QUALITY_CODE - deadCodeCount * uRules.deadCode.penaltyPerItem;
+  qDeadCode = Math.max(0, Math.min(MAX_QUALITY_CODE, qDeadCode));
+
+  const scoreDeadCode = (qDeadCode / MAX_QUALITY_CODE) * uWeights.deadCode;
+
+  // TECHNOLOGY-SPECIFIC (10 Point)
+  let techPen = 0;
   if (isReact) {
-    techPenaltyRaw =
+    techPen =
       rawMetrics.technology.react.godComponents *
       GRADING_CONFIG.technologies.react.rules.riskPenalty;
   } else if (isVanilla) {
     const vRules = GRADING_CONFIG.technologies.vanilla.rules;
-    techPenaltyRaw =
-      rawMetrics.technology.vanilla.inlineHandlers *
-        vRules.inlineHandlersPenalty +
+    techPen =
+      rawMetrics.technology.vanilla.inlineEvents * vRules.inlineEventPenalty +
+      rawMetrics.technology.vanilla.inlineStyles * vRules.inlineStylePenalty +
       rawMetrics.technology.vanilla.globalPollutions *
         vRules.globalPollutionPenalty +
       rawMetrics.technology.vanilla.domQueriesInLoop *
         vRules.domQueryInLoopPenalty;
   }
-  const scoreTech = Math.max(0, 10 - techPenaltyRaw / locDivisor);
+  let qTech = MAX_QUALITY_CODE - techPen;
+  qTech = Math.max(0, Math.min(MAX_QUALITY_CODE, qTech));
 
-  const totalScore =
+  const scoreTech = (qTech / MAX_QUALITY_CODE) * GRADING_CONFIG.technologies.technologySpecificWeight;
+
+  // --- FINAL AGGREGATION ---
+  let finalScore =
     scoreDup +
     scoreComp +
     scoreSize +
@@ -118,10 +189,7 @@ export async function analyzeAndGrade(
     scoreWeb +
     scoreDeadCode +
     scoreTech;
-
-  let finalScore = totalScore / 100;
-  finalScore = Math.max(0, finalScore);
-  finalScore = parseFloat(finalScore.toFixed(4));
+  finalScore = parseFloat(finalScore.toFixed(2));
 
   if (statusBuild === "FAIL") {
     console.log(`[Gate] Build Failed. Skor di-override menjadi 0.`);

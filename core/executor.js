@@ -3,16 +3,38 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { TEMP_DIR } from '../utils/fileManager.js';
 
-export function processRepository(teamName, repoUrl) {
+function validateGitHubUrl(repoUrl) {
+    let url;
+    try {
+        url = new URL(repoUrl);
+    } catch {
+        throw new Error("Link GitHub tidak valid.");
+    }
+
+    if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) {
+        throw new Error("Hanya URL repository HTTPS dari github.com yang diperbolehkan.");
+    }
+    if (url.username || url.password || url.search || url.hash) {
+        throw new Error("URL repository tidak boleh berisi credential atau parameter tambahan.");
+    }
+
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) throw new Error("URL harus menunjuk ke repository.");
+    return url.toString().replace(/\/$/, "");
+}
+
+export function processRepository(teamName, rawRepoUrl) {
     console.log(`\nProcessing Team: [${teamName}]`);
     
     const safeTeamName = teamName.replace(/\s+/g, '_');
     const repoPath = path.join(TEMP_DIR, safeTeamName);
     
     let statusBuild = 'FAIL';
-    let category = 'vanilla'
+    let category = 'vanilla';
 
     try {
+        const repoUrl = validateGitHubUrl(String(rawRepoUrl || "").trim());
+
         console.log(`Cloning Repository...`);
         execSync(`git clone "${repoUrl}" "${repoPath}"`, { stdio: 'ignore' });
 
