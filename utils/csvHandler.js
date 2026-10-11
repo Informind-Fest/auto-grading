@@ -62,7 +62,7 @@ export async function generateResultExcel(outputPath, dataArray) {
       };
 
       if (rowNumber > 1 && colNumber === 7) {
-        c.numFmt = '0.0000';
+        c.numFmt = '0.00';
       }
     });
   });

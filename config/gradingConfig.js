@@ -25,11 +25,14 @@ export const GRADING_CONFIG = {
             },
             complexity: {
                 safeMax: 5,              // Cyclomatic max 5 per fungsi
-                penaltyPerPoint: 2       // -2 Poin per kelebihan poin kompleksitas
+                penaltyPerPoint: 2,      // -2 Poin per kelebihan poin kompleksitas
+                ratioPenaltyMax: 30,     // Maksimal 30% denda dari rasio fungsi
             },
             functionSize: {
                 idealMaxLoc: 40,         // Maksimal 40 baris per fungsi wajar
-                penaltyPer10Lines: 1     // -1 Poin setiap kelebihan 10 baris
+                penaltyPer10Lines: 1,    // -1 Poin setiap kelebihan 10 baris
+                ratioPenaltyMax: 30,     // Maksimal 30% denda dari rasio fungsi
+                excessBlockSize: 10
             },
             nestingDepth: {
                 maxDepth: 3,             // Maksimal nesting 3 level (if dalam if dalam if)
@@ -49,22 +52,24 @@ export const GRADING_CONFIG = {
     },
 
     technologies: {
+        technologySpecificWeight: 10,
         react: {
             rules: {
                 godComponentThresholds: {
-                    minLoc: 250,         
+                    minLoc: 300,         
                     minHooks: 5,         
-                    minDependencies: 10  
+                    minImports: 10  
                 },
                 riskPenalty: 5
             }
         },
         vanilla: {
             rules: {
-                inlineHandlersPenalty: 2, // -2 Poin per atribut onclick/style di HTML
+                inlineEventPenalty: 2,
+                inlineStylePenalty: 2,
                 globalPollutionPenalty: 3,// -3 Poin per variabel/fungsi tanpa scope module
                 domQueryInLoopPenalty: 5  // -5 Poin fatal jika querySelector ada di dalam for/while
             }
         }
-    }
+    },
 };
