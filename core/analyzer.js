@@ -2,10 +2,15 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
+import { createRequire } from "module";
 import { execFileSync } from "child_process";
+
 import { extractAllMetrics } from "./metricsExtractor.js";
+import { extractPhpMetrics } from "./metricsExtractor_php.js";
+
 import { GRADING_CONFIG } from "../config/gradingConfig.js";
 
+const require = createRequire(import.meta.url);
 const MAX_QUALITY_CODE = 100; // The higher the value, the healthier the code.
 const GRADER_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -14,13 +19,15 @@ const GRADER_ROOT = path.resolve(
 
 function runTrustedJscpd(repoPath) {
   try {
-    const packageJsonPath = path.join(
-      GRADER_ROOT,
-      "node_modules",
-      "jscpd",
-      "package.json",
-    );
-    if (!fs.existsSync(packageJsonPath)) return 0;
+    let packageJsonPath;
+    try {
+      packageJsonPath = require.resolve("jscpd/package.json");
+    } catch {
+      console.error(
+        "[JSCPD Error] Package 'jscpd' belum ter-install di node_modules! Jalankan: npm install jscpd"
+      );
+      return 0;
+    }
 
     const jscpdPackage = JSON.parse(fs.readFileSync(packageJsonPath, "utf8"));
     const binPath =
@@ -37,27 +44,48 @@ function runTrustedJscpd(repoPath) {
       process.execPath,
       [
         cliPath,
-        repoPath,
+        ".",
         "--reporters",
         "json",
         "--output",
         reportDir,
-        "--pattern",
-        "**/*.{js,jsx,ts,tsx,html,css}",
+        "--format",
+        "php,javascript,typescript,jsx,tsx,markup,css",
+        "--min-lines",
+        "5",
+        "--min-tokens",
+        "20",
         "--ignore",
-        "**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/*.min.js",
+        "**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/*.min.js,**/vendor/**,**/storage/**,**/bootstrap/cache/**,**/database/migrations/**",
       ],
-      { cwd: GRADER_ROOT, stdio: "ignore", timeout: 60000, windowsHide: true },
+      {
+        cwd: repoPath,
+        stdio: "pipe",
+        timeout: 60000,
+        windowsHide: true,
+      },
     );
 
     if (fs.existsSync(reportPath)) {
       const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-      const percentage = report?.statistics?.total?.percentage || 0;
+      const stats = report?.statistics?.total;
+
+      console.log(
+        `[JSCPD Debug] Files scanned: ${stats?.sources || 0} | Clones found: ${stats?.clones || 0} | Raw Dup: ${stats?.percentage || 0}%`
+      );
+
+      const percentage = stats?.percentage || 0;
       fs.rmSync(reportDir, { recursive: true, force: true });
-      return Math.round(percentage);
+
+      return parseFloat(percentage.toFixed(2));
+    } else {
+      console.warn("[JSCPD Warning] File jscpd-report.json tidak ter-generate.");
     }
   } catch (e) {
-    console.log(`[Analyzer] Trusted JSCPD terabaikan/gagal.`);
+    console.error(
+      `[JSCPD Crash] Eksekusi gagal:`,
+      e.stderr ? e.stderr.toString() : e.message
+    );
   }
   return 0;
 }
@@ -68,10 +96,17 @@ export async function analyzeAndGrade(
   category = "react",
 ) {
   console.log(`[Analyzer] Mengekstrak metrik AST dan Arsitektur...`);
-  const rawMetrics = await extractAllMetrics(repoPath, category);
+  let rawMetrics
+
+  if (category === "laravel") {
+    rawMetrics = await extractPhpMetrics(repoPath);
+  } else {
+    rawMetrics = await extractAllMetrics(repoPath, category);
+  }
 
   const isReact = category === "react" && rawMetrics.technology.react;
   const isVanilla = category === "vanilla" && rawMetrics.technology.vanilla;
+  const isLaravel = category === "laravel" && rawMetrics.technology.laravel;
 
   let duplicationPercent = runTrustedJscpd(repoPath);
   rawMetrics.universal.duplicationPercent = duplicationPercent;
@@ -173,7 +208,13 @@ export async function analyzeAndGrade(
         vRules.globalPollutionPenalty +
       rawMetrics.technology.vanilla.domQueriesInLoop *
         vRules.domQueryInLoopPenalty;
+  } else if (isLaravel) {
+    const lRules = GRADING_CONFIG.technologies.laravel.rules;
+    techPen = 
+      rawMetrics.technology.laravel.fatControllers * lRules.fatControllerPenalty +
+      rawMetrics.technology.laravel.bladeLogicViolations * lRules.bladeLogicPenalty;
   }
+
   let qTech = MAX_QUALITY_CODE - techPen;
   qTech = Math.max(0, Math.min(MAX_QUALITY_CODE, qTech));
 
@@ -191,7 +232,7 @@ export async function analyzeAndGrade(
     scoreTech;
   finalScore = parseFloat(finalScore.toFixed(2));
 
-  if (statusBuild === "FAIL") {
+  if (statusBuild === "FAIL" && category !== "laravel") {
     console.log(`[Gate] Build Failed. Skor di-override menjadi 0.`);
     finalScore = 0;
   }

@@ -38,6 +38,20 @@ export function processRepository(teamName, rawRepoUrl) {
         console.log(`Cloning Repository...`);
         execSync(`git clone "${repoUrl}" "${repoPath}"`, { stdio: 'ignore' });
 
+        const composerPath = path.join(repoPath, 'composer.json');
+        const artisanPath = path.join(repoPath, 'artisan');
+        const isLaravelFramework = fs.existsSync(composerPath) || fs.existsSync(artisanPath)
+
+        if (isLaravelFramework) {
+            category = 'laravel';
+            console.log(`[Auto-Detect] Ekosistem PHP / Laravel ditemukan.`);
+            
+            statusBuild = 'PASS';
+            console.log(`Build Status: PASS (Skipped: Static PHP Analysis)`);
+            
+            return { success: true, repoPath, statusBuild, category };
+        }
+
         console.log(`Installing dependencies...`);
         execSync(`npm install`, { cwd: repoPath, stdio: 'ignore' });
 
@@ -51,10 +65,14 @@ export function processRepository(teamName, rawRepoUrl) {
                 const allDeps = { ...packageData.dependencies, ...packageData.devDependencies };
                 
                 const isReactProject = allDeps['react'] || allDeps['react-dom'] || allDeps['next'];
+                const isVueProject = allDeps['vue'] || allDeps['nuxt'];
 
                 if (isReactProject) {
                     category = 'react';
                     console.log(`[Auto-Detect] Framework React ditemukan.`);
+                } else if (isVueProject) {
+                    category = 'vue';
+                    console.log(`[Auto-Detect] Framework Vue ditemukan.`);
                 } else {
                     console.log(`[Auto-Detect] Vanilla JS ditemukan.`);
                 }

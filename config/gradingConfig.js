@@ -10,10 +10,10 @@ export const GRADING_CONFIG = {
     universal: {
         weights: {
             duplication: 20,
-            complexity: 25,
+            complexity: 15,
             functionSize: 10,
             nestingDepth: 10,
-            architecture: 10,
+            architecture: 15,
             webQuality: 10,
             deadCode: 5
         },
@@ -52,7 +52,7 @@ export const GRADING_CONFIG = {
     },
 
     technologies: {
-        technologySpecificWeight: 10,
+        technologySpecificWeight: 15,
         react: {
             rules: {
                 godComponentThresholds: {
@@ -69,6 +69,13 @@ export const GRADING_CONFIG = {
                 inlineStylePenalty: 2,
                 globalPollutionPenalty: 3,// -3 Poin per variabel/fungsi tanpa scope module
                 domQueryInLoopPenalty: 5  // -5 Poin fatal jika querySelector ada di dalam for/while
+            }
+        },
+        laravel: {
+            rules: {
+                fatControllerMaxLoc: 50, // Batas wajar baris kode di dalam satu method Controller
+                fatControllerPenalty: 30, // -20 Poin tiap pelanggaran Fat Controller
+                bladeLogicPenalty: 50     // -15 Poin jika pakai @php mentahan (logic berat) di dalam View
             }
         }
     },

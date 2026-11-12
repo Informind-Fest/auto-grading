@@ -18,7 +18,9 @@
     "esbuild": "^0.28.2",
     "exceljs": "^4.4.0",
     "glob": "^13.0.6",
+    "jscpd": "^5.4.3",
     "madge": "^8.0.0",
+    "php-parser": "^3.7.0",
     "typhonjs-escomplex": "^0.1.0"
   }
 }
