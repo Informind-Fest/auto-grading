@@ -75,10 +75,11 @@ export async function extractVueMetrics(repoPath) {
     "**/public/**",
     "**/*.config.*",
     "**/*.min.js",
+    "**/*.min.css",
     "**/*.d.ts",
   ];
 
-  const files = globSync("**/*.{vue,js,jsx,ts,tsx,html,css}", {
+  const files = globSync("**/*.{vue,js,jsx,ts,tsx,html,css,scss}", {
     cwd: repoPath,
     ignore: ignorePatterns,
     absolute: true,
@@ -166,7 +167,7 @@ export async function extractVueMetrics(repoPath) {
         if (combinedScript.trim().length > 0) {
           const cleanScript = stripSimpleJsComments(combinedScript);
 
-          const importsCount = (cleanScript.match(/^\s*import\s/gm) || []).length;
+          const importsCount = (cleanScript.match(/^\s*import\s+(?!type\s)/gm) || []).length;
           if (importsCount > maxCoupling) {
             rawData.universal.highCouplingFiles++;
           }
@@ -201,7 +202,7 @@ export async function extractVueMetrics(repoPath) {
       const htmlIssues = analyzeHtml(sourceCode);
       rawData.universal.webQualityIssues +=
         htmlIssues.missingAlt + htmlIssues.duplicateIds;
-    } else if (ext === ".css") {
+    } else if (ext === ".css" || ext === ".scss") {
       const cssIssues = analyzeCss(sourceCode);
       rawData.universal.webQualityIssues += cssIssues.cssImportantCount;
     } else if ([".js", ".jsx", ".ts", ".tsx"].includes(ext)) {
