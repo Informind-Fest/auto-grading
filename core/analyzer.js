@@ -46,13 +46,13 @@ function runTrustedJscpd(repoPath) {
         "--output",
         reportDir,
         "--format",
-        "php,javascript,typescript,jsx,tsx,markup,css",
+        "php,javascript,typescript,jsx,tsx,vue,markup,css,scss",
         "--min-lines",
         "5",
         "--min-tokens",
         "20",
         "--ignore",
-        "**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/*.min.js,**/vendor/**,**/storage/**,**/bootstrap/cache/**,**/database/migrations/**",
+        "**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/.next/**,**/.nuxt/**,**/.output/**,**/coverage/**,**/*.min.js,**/*.min.css,**/vendor/**,**/storage/**,**/bootstrap/cache/**,**/database/migrations/**,**/database/factories/**,**/database/seeders/**",
       ],
       {
         cwd: repoPath,
@@ -91,6 +91,11 @@ export async function analyzeAndGrade(
   statusBuild,
   category = "react",
 ) {
+  if (!repoPath || !fs.existsSync(repoPath)) {
+    console.log(`[Gate] Direktori repositori tidak ditemukan. Skor di-override menjadi 0.`);
+    return { finalScore: 0, rawMetrics: null };
+  }
+
   console.log(`[Analyzer] Mengekstrak metrik AST dan Arsitektur...`);
   let rawMetrics
 
@@ -243,8 +248,8 @@ export async function analyzeAndGrade(
     scoreTech;
   finalScore = parseFloat(finalScore.toFixed(2));
 
-  if (statusBuild === "FAIL" && category !== "laravel") {
-    console.log(`[Gate] Build Failed. Skor di-override menjadi 0.`);
+  if (statusBuild === "FAIL") {
+    console.log(`[Gate] Build/Validation Failed. Skor di-override menjadi 0.`);
     finalScore = 0;
   }
 

@@ -4,6 +4,8 @@ import { getParticipantsFromCSV, generateResultExcel } from './utils/csvHandler.
 import { processRepository } from './core/executor.js';
 import { analyzeAndGrade } from './core/analyzer.js';
 
+const VALID_CSV_CATEGORIES = new Set(['react', 'vue', 'vanilla', 'laravel', 'ci']);
+
 async function runAutoGrader() {
     console.log('AUTO-GRADER ACTIVATED');
     
@@ -45,7 +47,7 @@ async function runAutoGrader() {
 
             const { repoPath, statusBuild, category: detectedCategory } = processRepository(teamName, repoUrl);
 
-            const isValidCsvCategory = csvCategory === 'react' || csvCategory === 'vanilla';
+            const isValidCsvCategory = VALID_CSV_CATEGORIES.has(csvCategory);
             const finalCategory = isValidCsvCategory ? csvCategory : detectedCategory;
 
             const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, finalCategory);

@@ -15,7 +15,35 @@ const traverse =
 
 import { GRADING_CONFIG } from "../config/gradingConfig.js";
 
-const FILES_TO_READ = "src/**/*.{js,jsx,ts,tsx,html,css}";
+const BABEL_CONTROL_FLOW_TYPES = new Set([
+  "IfStatement",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+  "SwitchStatement",
+]);
+
+function isVuePropsMacroBinding(binding) {
+  const pathNode = binding.path?.node;
+  if (!pathNode || pathNode.type !== "VariableDeclarator" || !pathNode.init) {
+    return false;
+  }
+  const init = pathNode.init;
+  if (init.type !== "CallExpression" || init.callee?.type !== "Identifier") {
+    return false;
+  }
+  const calleeName = init.callee.name;
+  if (calleeName === "defineProps") return true;
+  if (
+    calleeName === "withDefaults" &&
+    init.arguments?.[0]?.type === "CallExpression"
+  ) {
+    return init.arguments[0].callee?.name === "defineProps";
+  }
+  return false;
+}
 
 function toKebabCase(str) {
   return str.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
@@ -35,12 +63,18 @@ function isUsedInTemplate(name, templateCode) {
 }
 
 export function analyzeHtml(sourceCode) {
-  const noComments = sourceCode.replace(/<!--[\s\S]*?-->/g, "");
-  const imageTags = noComments.match(/<img\b[^>]*>/gi) || [];
+  const noComments = sourceCode
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\{\{--[\s\S]*?--\}\}/g, "");
+  const safeMarkup = noComments
+    .replace(/\{\{[\s\S]*?\}\}/g, "__EXPR__")
+    .replace(/\{!![\s\S]*?!!\}/g, "__EXPR__");
+
+  const imageTags = safeMarkup.match(/<img\b[^>]*>/gi) || [];
   const missingAlt = imageTags.filter((tag) => !/\balt\s*=/i.test(tag)).length;
-  const ids = [...noComments.matchAll(/\bid\s*=\s*(["'])(.*?)\1/gi)].map(
-    (match) => match[2],
-  );
+  const ids = [...safeMarkup.matchAll(/(?<![:\w-])id\s*=\s*(["'])(.*?)\1/gi)]
+    .map((match) => match[2].trim())
+    .filter((id) => id && !id.includes("__EXPR__"));
 
   const counts = new Map();
   for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
@@ -102,7 +136,8 @@ export function analyzeWithBabel(sourceCode, ext, options = {}) {
   const { isScriptSetup = false, templateCode = null } = options;
 
   try {
-    const plugins = ["jsx"];
+    const plugins = [];
+    if (ext === ".jsx" || ext === ".tsx" || ext === ".js") plugins.push("jsx");
     if (ext === ".ts" || ext === ".tsx") plugins.push("typescript");
 
     const ast = parse(sourceCode, {
@@ -111,8 +146,13 @@ export function analyzeWithBabel(sourceCode, ext, options = {}) {
       errorRecovery: false,
     });
 
+    const visitedScopes = new Set();
+
     traverse(ast, {
       Scopable(babelPath) {
+        if (visitedScopes.has(babelPath.scope)) return;
+        visitedScopes.add(babelPath.scope);
+
         const isProgramScope = babelPath.isProgram();
         const bindings = Object.entries(babelPath.scope.bindings);
 
@@ -123,19 +163,22 @@ export function analyzeWithBabel(sourceCode, ext, options = {}) {
             !name.startsWith("_")
           ) {
             let isExported = false;
-            let curr = binding.path;
-            while (curr) {
-              if (curr.isExportDeclaration && curr.isExportDeclaration()) {
-                isExported = true;
-                break;
+            if (isProgramScope) {
+              let curr = binding.path;
+              while (curr) {
+                if (curr.isExportDeclaration && curr.isExportDeclaration()) {
+                  isExported = true;
+                  break;
+                }
+                curr = curr.parentPath;
               }
-              curr = curr.parentPath;
             }
 
             const usedInVueTemplate =
               isProgramScope &&
               isScriptSetup &&
-              isUsedInTemplate(name, templateCode);
+              (isUsedInTemplate(name, templateCode) ||
+                isVuePropsMacroBinding(binding));
 
             if (!isExported && !usedInVueTemplate) deadCodeCandidates++;
           }
@@ -143,29 +186,29 @@ export function analyzeWithBabel(sourceCode, ext, options = {}) {
       },
 
       enter(babelPath) {
-        if (
-          [
-            "IfStatement",
-            "ForStatement",
-            "WhileStatement",
-            "DoWhileStatement",
-            "SwitchStatement",
-          ].includes(babelPath.node.type)
-        ) {
-          let depth = 0;
+        const nodeType = babelPath.node.type;
+        if (BABEL_CONTROL_FLOW_TYPES.has(nodeType)) {
+          const isElseIf =
+            nodeType === "IfStatement" &&
+            babelPath.parentPath?.node?.type === "IfStatement" &&
+            babelPath.parentPath.node.alternate === babelPath.node;
+
+          if (isElseIf) return;
+
+          let depth = 1;
+          let child = babelPath;
           let curr = babelPath.parentPath;
           while (curr) {
-            if (
-              [
-                "IfStatement",
-                "ForStatement",
-                "WhileStatement",
-                "DoWhileStatement",
-                "SwitchStatement",
-              ].includes(curr.node.type)
-            ) {
+            const currType = curr.node.type;
+            const childIsElseIfOfCurr =
+              currType === "IfStatement" &&
+              child.node.type === "IfStatement" &&
+              curr.node.alternate === child.node;
+
+            if (BABEL_CONTROL_FLOW_TYPES.has(currType) && !childIsElseIfOfCurr) {
               depth++;
             }
+            child = curr;
             curr = curr.parentPath;
           }
           if (depth > maxDepthRule) {
@@ -200,24 +243,28 @@ function analyzeSyntaxAndTech(repoPath, category) {
     },
   };
 
-  let files = globSync(FILES_TO_READ, {
+  const ignorePatterns = [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.next/**",
+    "**/.nuxt/**",
+    "**/.output/**",
+    "**/coverage/**",
+    "**/*.config.*",
+    "**/*.min.js",
+    "**/*.min.css",
+    "**/*.d.ts",
+  ];
+  if (category !== "vanilla") {
+    ignorePatterns.push("**/public/**");
+  }
+
+  const files = globSync("**/*.{js,jsx,ts,tsx,html,css,scss}", {
     cwd: repoPath,
-    ignore: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/*.min.js"],
+    ignore: ignorePatterns,
     absolute: true,
   });
-
-  if (files.length === 0) {
-    files = globSync("**/*.{js,jsx,ts,tsx,html}", {
-      cwd: repoPath,
-      ignore: [
-        "**/node_modules/**",
-        "**/dist/**",
-        "**/build/**",
-        "**/*.config.*",
-      ],
-      absolute: true,
-    });
-  }
 
   files.forEach((file) => {
     const ext = path.extname(file);
@@ -229,7 +276,7 @@ function analyzeSyntaxAndTech(repoPath, category) {
     const isVanilla = category === "vanilla";
     const isReact = category === "react";
     const isHtml = ext === ".html";
-    const isCss = ext === ".css";
+    const isCss = ext === ".css" || ext === ".scss";
     const isJsOrTs = [".js", ".jsx", ".ts", ".tsx"].includes(ext);
 
     // --- A. WEB QUALITY SENSOR AKTIF ---
@@ -253,7 +300,7 @@ function analyzeSyntaxAndTech(repoPath, category) {
 
     if (isJsOrTs) {
       if (isReact) {
-        const importsCount = (sourceCode.match(/^import\s/gm) || []).length;
+        const importsCount = (sourceCode.match(/^\s*import\s+(?!type\s)/gm) || []).length;
         const hooksCount = (
           sourceCode.match(/\buse[A-Z][a-zA-Z0-9_]*\b/g) || []
         ).length;
@@ -270,9 +317,10 @@ function analyzeSyntaxAndTech(repoPath, category) {
       }
 
       if (isVanilla) {
-        const isGlobalVar = /^(var|let|const)\s+[a-zA-Z0-9_]+\s*=/m.test(
-          sourceCode,
-        );
+        const isEsModule = /^\s*(import|export)\b/m.test(sourceCode);
+        const isGlobalVar =
+          !isEsModule &&
+          /^(var|let|const)\s+[a-zA-Z0-9_]+\s*=/m.test(sourceCode);
         const isDomQueryInLoop =
           /(for|while)\s*\(.*\)[\s\S]*?(getElementById|querySelector)/.test(
             sourceCode,
@@ -282,30 +330,12 @@ function analyzeSyntaxAndTech(repoPath, category) {
         if (isDomQueryInLoop) rawData.vanilla.domQueriesInLoop++;
       }
 
-      try {
-        let codeToParse = sourceCode;
-        if (ext === ".ts" || ext === ".tsx" || ext === ".jsx") {
-          const transformResult = esbuild.transformSync(sourceCode, {
-            loader: ext === ".tsx" ? "tsx" : ext === ".ts" ? "ts" : "jsx",
-            target: "es2020",
-            format: "esm",
-          });
-          codeToParse = transformResult.code;
-        }
-
-        const report = escomplex.analyzeModule(codeToParse);
-        report.methods.forEach((method) => {
-          rawData.universal.functions.push({
-            name: method.name,
-            complexity: method.cyclomatic,
-            loc: method.sloc.physical,
-          });
-        });
-      } catch (error) {
-        console.log(
-          `[Warning] Parser gagal membedah file: ${path.basename(file)}`,
-        );
-      }
+      const extractedFuncs = analyzeJsComplexity(
+        sourceCode,
+        ext,
+        path.basename(file),
+      );
+      rawData.universal.functions.push(...extractedFuncs);
 
       // --- B. PENGGUNAAN AST BABEL UNTUK NESTING & DEAD CODE ---
       const babelMetrics = analyzeWithBabel(sourceCode, ext);
@@ -329,8 +359,11 @@ export async function analyzeArchitecture(repoPath) {
         /^node_modules\//,
         /^dist\//,
         /^build\//,
+        /^\.next\//,
         /^\.nuxt\//,
         /^\.output\//,
+        /^coverage\//,
+        /^public\//,
       ],
       fileExtensions: ["js", "jsx", "ts", "tsx"],
     });
