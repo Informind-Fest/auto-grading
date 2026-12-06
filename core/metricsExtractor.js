@@ -17,31 +17,89 @@ import { GRADING_CONFIG } from "../config/gradingConfig.js";
 
 const FILES_TO_READ = "src/**/*.{js,jsx,ts,tsx,html,css}";
 
-function analyzeHtml(sourceCode) {
+function toKebabCase(str) {
+  return str.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+}
+
+function isUsedInTemplate(name, templateCode) {
+  if (!templateCode) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\b${escaped}\\b`).test(templateCode)) return true;
+
+  const kebab = toKebabCase(name);
+  if (kebab !== name) {
+    const kebabEscaped = kebab.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`\\b${kebabEscaped}\\b`).test(templateCode)) return true;
+  }
+  return false;
+}
+
+export function analyzeHtml(sourceCode) {
   const noComments = sourceCode.replace(/<!--[\s\S]*?-->/g, "");
   const imageTags = noComments.match(/<img\b[^>]*>/gi) || [];
   const missingAlt = imageTags.filter((tag) => !/\balt\s*=/i.test(tag)).length;
   const ids = [...noComments.matchAll(/\bid\s*=\s*(["'])(.*?)\1/gi)].map(
     (match) => match[2],
   );
+
   const counts = new Map();
   for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+  
   let duplicateIds = 0;
+  
   for (const count of counts.values()) duplicateIds += Math.max(0, count - 1);
+  
   return { missingAlt, duplicateIds };
 }
 
-function analyzeCss(sourceCode) {
+export function analyzeCss(sourceCode) {
   const withoutComments = sourceCode.replace(/\/\*[\s\S]*?\*\//g, "");
   const cssImportantCount = (withoutComments.match(/!\s*important\b/gi) || [])
     .length;
+
   return { cssImportantCount };
 }
 
-function analyzeWithBabel(sourceCode, ext) {
+export function analyzeJsComplexity(sourceCode, ext, fileName = "unknown") {
+  const functions = [];
+
+  try {
+    const isJS = ext === ".jsx";
+    const isTS = ext === ".ts" || ext === ".tsx";
+    const isJSorTS = isJS || isTS;
+
+    let codeToParse = sourceCode;
+
+    if (isJSorTS) {
+      const transformResult = esbuild.transformSync(sourceCode, {
+        loader: ext === ".tsx" ? "tsx" : ext === ".ts" ? "ts" : "jsx",
+        target: "es2020",
+        format: "esm",
+      });
+
+      codeToParse = transformResult.code;
+    }
+
+    const report = escomplex.analyzeModule(codeToParse);
+    report.methods.forEach((method) => {
+      functions.push({
+        name: method.name,
+        complexity: method.cyclomatic,
+        loc: method.sloc.physical,
+      });
+    });
+  } catch (error) {
+    console.log(`[Warning] Parser gagal membedah file: ${fileName}`);
+  }
+
+  return functions;
+}
+
+export function analyzeWithBabel(sourceCode, ext, options = {}) {
   let nestingViolations = 0;
   let deadCodeCandidates = 0;
   const maxDepthRule = GRADING_CONFIG.universal.rules.nestingDepth.maxDepth;
+  const { isScriptSetup = false, templateCode = null } = options;
 
   try {
     const plugins = ["jsx"];
@@ -54,8 +112,10 @@ function analyzeWithBabel(sourceCode, ext) {
     });
 
     traverse(ast, {
-      Scopable(path) {
-        const bindings = Object.entries(path.scope.bindings);
+      Scopable(babelPath) {
+        const isProgramScope = babelPath.isProgram();
+        const bindings = Object.entries(babelPath.scope.bindings);
+
         for (const [name, binding] of bindings) {
           if (
             !binding.referenced &&
@@ -71,12 +131,18 @@ function analyzeWithBabel(sourceCode, ext) {
               }
               curr = curr.parentPath;
             }
-            if (!isExported) deadCodeCandidates++;
+
+            const usedInVueTemplate =
+              isProgramScope &&
+              isScriptSetup &&
+              isUsedInTemplate(name, templateCode);
+
+            if (!isExported && !usedInVueTemplate) deadCodeCandidates++;
           }
         }
       },
 
-      enter(path) {
+      enter(babelPath) {
         if (
           [
             "IfStatement",
@@ -84,10 +150,10 @@ function analyzeWithBabel(sourceCode, ext) {
             "WhileStatement",
             "DoWhileStatement",
             "SwitchStatement",
-          ].includes(path.node.type)
+          ].includes(babelPath.node.type)
         ) {
           let depth = 0;
-          let curr = path.parentPath;
+          let curr = babelPath.parentPath;
           while (curr) {
             if (
               [
@@ -243,8 +309,7 @@ function analyzeSyntaxAndTech(repoPath, category) {
 
       // --- B. PENGGUNAAN AST BABEL UNTUK NESTING & DEAD CODE ---
       const babelMetrics = analyzeWithBabel(sourceCode, ext);
-      rawData.universal.estimatedNestingViolations +=
-        babelMetrics.nestingViolations;
+      rawData.universal.estimatedNestingViolations += babelMetrics.nestingViolations;
       rawData.universal.deadCodeCandidates += babelMetrics.deadCodeCandidates;
     }
   });
@@ -252,7 +317,7 @@ function analyzeSyntaxAndTech(repoPath, category) {
   return rawData;
 }
 
-async function analyzeArchitecture(repoPath) {
+export async function analyzeArchitecture(repoPath) {
   const rawArch = {
     circularDependencies: 0,
     highCouplingFiles: 0,
@@ -260,7 +325,13 @@ async function analyzeArchitecture(repoPath) {
 
   try {
     const res = await madge(repoPath, {
-      excludeRegExp: [/^node_modules\//, /^dist\//, /^build\//],
+      excludeRegExp: [
+        /^node_modules\//,
+        /^dist\//,
+        /^build\//,
+        /^\.nuxt\//,
+        /^\.output\//,
+      ],
       fileExtensions: ["js", "jsx", "ts", "tsx"],
     });
 

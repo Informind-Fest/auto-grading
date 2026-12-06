@@ -1,21 +1,17 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import { execFileSync } from "child_process";
 
 import { extractAllMetrics } from "./metricsExtractor.js";
 import { extractPhpMetrics } from "./metricsExtractor_php.js";
+import { extractVueMetrics } from "./metricsExtractor_vue.js";
 
 import { GRADING_CONFIG } from "../config/gradingConfig.js";
 
 const require = createRequire(import.meta.url);
 const MAX_QUALITY_CODE = 100; // The higher the value, the healthier the code.
-const GRADER_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-);
 
 function runTrustedJscpd(repoPath) {
   try {
@@ -98,15 +94,23 @@ export async function analyzeAndGrade(
   console.log(`[Analyzer] Mengekstrak metrik AST dan Arsitektur...`);
   let rawMetrics
 
-  if (category === "laravel") {
+  const isReactCategory = category === "react";
+  const isLaravelCategory = category === "laravel";
+  const isVueCategory = category === "vue";
+  const isVanillaCategory = category === "vanilla";
+
+  if (isLaravelCategory) {
     rawMetrics = await extractPhpMetrics(repoPath);
+  } else if (isVueCategory) {
+    rawMetrics = await extractVueMetrics(repoPath);
   } else {
     rawMetrics = await extractAllMetrics(repoPath, category);
   }
 
-  const isReact = category === "react" && rawMetrics.technology.react;
-  const isVanilla = category === "vanilla" && rawMetrics.technology.vanilla;
-  const isLaravel = category === "laravel" && rawMetrics.technology.laravel;
+  const isReact = isReactCategory && rawMetrics.technology.react;
+  const isVue = isVueCategory && rawMetrics.technology.vue;
+  const isLaravel = isLaravelCategory && rawMetrics.technology.laravel;
+  const isVanilla = isVanillaCategory && rawMetrics.technology.vanilla;
 
   let duplicationPercent = runTrustedJscpd(repoPath);
   rawMetrics.universal.duplicationPercent = duplicationPercent;
@@ -170,10 +174,11 @@ export async function analyzeAndGrade(
   const scoreNesting = (qNesting / MAX_QUALITY_CODE) * uWeights.nestingDepth;
 
   // ARCHITECTURE (10 Point)
+  const highCouplingPenalty = uRules.architecture.highCouplingPenalty ?? 10;
   let archPen =
     rawMetrics.universal.circularDependencies *
       uRules.architecture.circularDepPenalty +
-    rawMetrics.universal.highCouplingFiles * 2;
+    rawMetrics.universal.highCouplingFiles * highCouplingPenalty;
   let qArch = MAX_QUALITY_CODE - archPen;
   qArch = Math.max(0, Math.min(MAX_QUALITY_CODE, qArch));
 
@@ -199,6 +204,12 @@ export async function analyzeAndGrade(
     techPen =
       rawMetrics.technology.react.godComponents *
       GRADING_CONFIG.technologies.react.rules.riskPenalty;
+  } else if (isVue) {
+    const vueRules = GRADING_CONFIG.technologies.vue.rules;
+    techPen =
+      rawMetrics.technology.vue.godComponents * vueRules.godComponentPenalty +
+      rawMetrics.technology.vue.vForMissingKey * vueRules.vForMissingKeyPenalty +
+      rawMetrics.technology.vue.directDomAccess * vueRules.directDomPenalty;
   } else if (isVanilla) {
     const vRules = GRADING_CONFIG.technologies.vanilla.rules;
     techPen =
