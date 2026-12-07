@@ -30,6 +30,7 @@ export async function generateResultExcel(outputPath, dataArray) {
     { header: "Link GitHub", key: "repoUrl", width: 45 },
     { header: "Status Build", key: "statusBuild", width: 15 },
     { header: "Skor Akhir (Mesin)", key: "machineScore", width: 25 },
+    { header: "Flag", key: "flag", width: 15 },
   ];
   sheet.addRows(dataArray);
 

@@ -51,7 +51,7 @@ const FUNCTION_BOUNDARY_TYPES = new Set([
 ]);
 
 const VENDOR_ASSET_PATTERN =
-  /(?:^|\/)(?:bootstrap|tailwind|fontawesome|font-awesome|animate|normalize|reset|slick|swiper|select2|datatables|adminlte|jquery)[^/]*\.(?:css|scss|js)$/i;
+  /(?:^|\/)(?:bootstrap|tailwind|fontawesome|font-awesome|animate|normalize|reset|slick|swiper|select2|datatables|adminlte|jquery|popper|chart|apexcharts|sweetalert|alpine)[^/]*\.(?:css|scss|js)$/i;
 
 const LARAVEL_PHP_IGNORES = [
   "**/vendor/**",
@@ -66,6 +66,84 @@ const LARAVEL_PHP_IGNORES = [
   "**/public/index.php",
 ];
 
+const CI4_PHP_IGNORES = [
+  "**/vendor/**",
+  "**/node_modules/**",
+  "**/writable/**",
+  "**/system/**",
+  "**/tests/**",
+  "**/app/Config/**",
+  "**/app/Database/Migrations/**",
+  "**/app/Database/Seeds/**",
+  "**/app/Views/errors/**",
+  "**/public/index.php",
+  "**/spark",
+];
+
+const CI3_PHP_IGNORES = [
+  "**/system/**",
+  "**/vendor/**",
+  "**/node_modules/**",
+  "**/application/config/**",
+  "**/application/cache/**",
+  "**/application/logs/**",
+  "**/application/third_party/**",
+  "**/application/errors/**",
+  "**/application/views/errors/**",
+  "index.php",
+];
+
+// Pola akses DB / Model langsung di dalam View CodeIgniter (pelanggaran MVC)
+const CI_VIEW_DB_OR_MODEL_PATTERN =
+  /\$this->db->|\bdb_connect\s*\(|Database::connect\s*\(|\$this->load->model\s*\(|\bmodel\s*\(\s*['"][^'"]+['"]|\bnew\s+(?:\\?[A-Za-z_\\]*Model\b|PDO\b|mysqli\b)|\bmysqli_(?:connect|query|prepare)\s*\(|\bmysql_query\s*\(/i;
+
+// Helper tampilan standar CI3/CI4 yang wajar dipakai di View
+const CI_VIEW_SAFE_CALL_NAMES = new Set([
+  "esc",
+  "htmlspecialchars",
+  "htmlentities",
+  "base_url",
+  "site_url",
+  "current_url",
+  "url_to",
+  "route_to",
+  "anchor",
+  "lang",
+  "csrf_field",
+  "csrf_token",
+  "csrf_hash",
+  "old",
+  "set_value",
+  "set_select",
+  "set_checkbox",
+  "set_radio",
+  "form_open",
+  "form_close",
+  "number_format",
+  "date",
+  "strtotime",
+  "nl2br",
+  "count",
+  "empty",
+  "isset",
+  "trim",
+  "strtolower",
+  "strtoupper",
+  "ucfirst",
+  "ucwords",
+  "substr",
+  "strlen",
+  "json_encode",
+  "extend",
+  "section",
+  "endSection",
+  "renderSection",
+  "include",
+  "view",
+  "view_cell",
+  "render",
+]);
+
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -77,6 +155,30 @@ function stripRegularPhpComments(code) {
     .replace(/\/\*(?!\*)[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
     .replace(/^\s*#(?!\[).*$/gm, "");
+}
+
+function stripAllPhpComments(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
+    .replace(/^\s*#(?!\[).*$/gm, "");
+}
+
+export function detectCodeIgniterVariant(repoPath) {
+  if (
+    fs.existsSync(path.join(repoPath, "spark")) ||
+    fs.existsSync(path.join(repoPath, "app", "Controllers")) ||
+    fs.existsSync(path.join(repoPath, "app", "Config", "App.php"))
+  ) {
+    return "ci4";
+  }
+  if (
+    fs.existsSync(path.join(repoPath, "application", "controllers")) ||
+    fs.existsSync(path.join(repoPath, "system", "core", "CodeIgniter.php"))
+  ) {
+    return "ci3";
+  }
+  return "ci4";
 }
 
 function walkPhpAst(node, visitor, depth = 0, isElseIf = false) {
@@ -189,7 +291,11 @@ function countPhpDeadCode(ast, sourceCode) {
 
   // 2. Unused private methods inside classes
   for (const classNode of classNodes) {
-    if (!classNode.loc?.start || !classNode.loc?.end || !Array.isArray(classNode.body)) {
+    if (
+      !classNode.loc?.start ||
+      !classNode.loc?.end ||
+      !Array.isArray(classNode.body)
+    ) {
       continue;
     }
     const classStart = classNode.loc.start.offset;
@@ -216,19 +322,135 @@ function countPhpDeadCode(ast, sourceCode) {
   return deadCode;
 }
 
-export function validatePhpSyntax(repoPath, extraIgnores = []) {
-  const ignores = [
+function getCallIdentifierName(callNode) {
+  const what = callNode?.what;
+  if (!what) return "";
+  if (what.kind === "name") return (what.name || "").split("\\").pop();
+  if (what.kind === "propertylookup" && what.offset?.kind === "identifier") {
+    return what.offset.name || "";
+  }
+  return "";
+}
+
+function isSafeViewExpressionStatement(exprNode) {
+  if (!exprNode) return true;
+  if (exprNode.kind === "call") {
+    const callName = getCallIdentifierName(exprNode);
+    if (CI_VIEW_SAFE_CALL_NAMES.has(callName)) return true;
+  }
+  return false;
+}
+
+function hasCiViewLogicViolation(sourceCode, fileName, maxViewPhpStatements = 6) {
+  // 1. Cek semua blok PHP (<?php ... ?> & <?= ... ?>) untuk akses DB / Model langsung
+  const phpBlocks = sourceCode.match(/<\?(?:php|=)[\s\S]*?(?:\?>|$)/gi) || [];
+  for (const block of phpBlocks) {
+    const cleanBlock = stripAllPhpComments(block);
+    if (CI_VIEW_DB_OR_MODEL_PATTERN.test(cleanBlock)) {
+      return true;
+    }
+  }
+
+  // 2. Cek deklarasi class/function di dalam View melalui AST
+  try {
+    const ast = parser.parseCode(sourceCode, fileName);
+    let hasClassOrFuncDecl = false;
+    walkPhpAst(ast, (node) => {
+      if (node.kind === "class" || node.kind === "function") {
+        hasClassOrFuncDecl = true;
+      }
+    });
+    if (hasClassOrFuncDecl) return true;
+  } catch {
+    // Syntax error ditangani oleh validatePhpSyntax
+  }
+
+  // 3. Cek blok <?php ... ?> tunggal yang memuat banyak logika prosedural non-rendering
+  const fullPhpBlocks = sourceCode.match(/<\?php\b[\s\S]*?(?:\?>|$)/gi) || [];
+  for (const block of fullPhpBlocks) {
+    try {
+      const wrapped = block.endsWith("?>") ? block : `${block}\n?>`;
+      const blockAst = parser.parseCode(wrapped, fileName);
+      let proceduralStatements = 0;
+
+      walkPhpAst(blockAst, (node) => {
+        if (node.kind === "assign" || node.kind === "assignref") {
+          proceduralStatements++;
+        } else if (node.kind === "expressionstatement") {
+          const expr = node.expression;
+          if (
+            expr &&
+            expr.kind !== "assign" &&
+            expr.kind !== "assignref" &&
+            !isSafeViewExpressionStatement(expr)
+          ) {
+            proceduralStatements++;
+          }
+        } else if (
+          node.kind === "try" ||
+          node.kind === "throw" ||
+          node.kind === "global" ||
+          node.kind === "include"
+        ) {
+          proceduralStatements++;
+        }
+      });
+
+      if (proceduralStatements > maxViewPhpStatements) {
+        return true;
+      }
+    } catch {
+      // Blok parsial seperti "<?php if ($ok): ?>" atau "<?php endif; ?>" wajar gagal parse terpisah
+    }
+  }
+
+  return false;
+}
+
+function countCi3DependencyLoads(sourceCode) {
+  const clean = stripAllPhpComments(sourceCode);
+  const matches =
+    clean.match(
+      /\$this->load->(?:model|library|helper|driver|database|config)\s*\(/gi,
+    ) || [];
+  return matches.length;
+}
+
+export function validatePhpSyntax(repoPath, framework = "laravel", extraIgnores = []) {
+  const baseIgnores = [
     "**/vendor/**",
     "**/node_modules/**",
     "**/storage/**",
     "**/bootstrap/cache/**",
-    "**/*.blade.php",
-    ...extraIgnores,
   ];
+
+  if (framework === "laravel") {
+    baseIgnores.push("**/*.blade.php");
+  } else if (framework === "ci") {
+    const variant = detectCodeIgniterVariant(repoPath);
+    if (variant === "ci3") {
+      baseIgnores.push(
+        "**/system/**",
+        "**/application/cache/**",
+        "**/application/logs/**",
+        "**/application/third_party/**",
+        "**/application/errors/**",
+        "**/application/views/errors/**",
+      );
+    } else {
+      baseIgnores.push(
+        "**/writable/**",
+        "**/system/**",
+        "**/tests/**",
+        "**/app/Views/errors/**",
+        "**/spark",
+      );
+    }
+  }
 
   const phpFiles = globSync("**/*.php", {
     cwd: repoPath,
-    ignore: ignores,
+    ignore: [...baseIgnores, ...extraIgnores],
     absolute: true,
   });
 
@@ -252,11 +474,24 @@ export function validatePhpSyntax(repoPath, extraIgnores = []) {
   };
 }
 
-export async function extractPhpMetrics(repoPath) {
-  console.log(`\n[Extractor] Memindai repositori PHP/Laravel...`);
+export async function extractPhpMetrics(repoPath, framework = "laravel") {
+  const isCi = framework === "ci";
+  const ciVariant = isCi ? detectCodeIgniterVariant(repoPath) : null;
+
+  console.log(
+    isCi
+      ? `\n[Extractor] Memindai repositori PHP/CodeIgniter (${ciVariant.toUpperCase()})...`
+      : `\n[Extractor] Memindai repositori PHP/Laravel...`,
+  );
 
   const rawData = {
     totalLoc: 0,
+    volume: {
+      codeFiles: 0,
+      uiFiles: 0,
+      controllerFiles: 0,
+      viewFiles: 0,
+    },
     universal: {
       functions: [],
       nestingViolations: 0,
@@ -265,36 +500,79 @@ export async function extractPhpMetrics(repoPath) {
       deadCodeCandidates: 0,
       webQualityIssues: 0,
     },
-    technology: {
-      laravel: {
-        fatControllers: 0,
-        bladeLogicViolations: 0,
-      },
-    },
+    technology: isCi
+      ? {
+          ci: {
+            variant: ciVariant,
+            fatControllers: 0,
+            viewLogicViolations: 0,
+          },
+        }
+      : {
+          laravel: {
+            fatControllers: 0,
+            bladeLogicViolations: 0,
+          },
+        },
   };
 
-  const lRules = GRADING_CONFIG.technologies.laravel.rules;
+  const techRules = isCi
+    ? GRADING_CONFIG.technologies.ci.rules
+    : GRADING_CONFIG.technologies.laravel.rules;
   const maxDepthRule = GRADING_CONFIG.universal.rules.nestingDepth.maxDepth;
   const maxCoupling = GRADING_CONFIG.universal.rules.architecture.maxCoupling;
 
+  const phpIgnores = isCi
+    ? ciVariant === "ci3"
+      ? CI3_PHP_IGNORES
+      : CI4_PHP_IGNORES
+    : LARAVEL_PHP_IGNORES;
+
   const phpFiles = globSync("**/*.php", {
     cwd: repoPath,
-    ignore: LARAVEL_PHP_IGNORES,
+    ignore: phpIgnores,
     absolute: true,
   });
 
   phpFiles.forEach((file) => {
-    const normalizedPath = file.replace(/\\/g, "/");
-    const isController = normalizedPath.includes("app/Http/Controllers");
-    const isBlade = normalizedPath.endsWith(".blade.php");
+    const relPath = path.relative(repoPath, file).replace(/\\/g, "/");
+    const lowerRelPath = relPath.toLowerCase();
+
+    const isController = isCi
+      ? ciVariant === "ci3"
+        ? lowerRelPath.startsWith("application/controllers/")
+        : lowerRelPath.startsWith("app/controllers/")
+      : lowerRelPath.includes("app/http/controllers/");
+
+    const isView = isCi
+      ? ciVariant === "ci3"
+        ? lowerRelPath.startsWith("application/views/")
+        : lowerRelPath.startsWith("app/views/")
+      : lowerRelPath.endsWith(".blade.php");
+
     const sourceCode = fs.readFileSync(file, "utf-8");
     const loc = sourceCode.split("\n").length;
     rawData.totalLoc += loc;
 
-    if (isBlade) {
-      const uncommentedBlade = sourceCode.replace(/\{\{--[\s\S]*?--\}\}/g, "");
-      if (/@php\b|<\?php\b/i.test(uncommentedBlade)) {
-        rawData.technology.laravel.bladeLogicViolations++;
+    if (isView) {
+      rawData.volume.viewFiles++;
+      rawData.volume.uiFiles++;
+
+      if (isCi) {
+        if (
+          hasCiViewLogicViolation(
+            sourceCode,
+            path.basename(file),
+            techRules.maxViewPhpStatements,
+          )
+        ) {
+          rawData.technology.ci.viewLogicViolations++;
+        }
+      } else {
+        const uncommentedBlade = sourceCode.replace(/\{\{--[\s\S]*?--\}\}/g, "");
+        if (/@php\b|<\?php\b/i.test(uncommentedBlade)) {
+          rawData.technology.laravel.bladeLogicViolations++;
+        }
       }
 
       const htmlIssues = analyzeHtml(sourceCode);
@@ -304,13 +582,20 @@ export async function extractPhpMetrics(repoPath) {
       return;
     }
 
+    rawData.volume.codeFiles++;
+    if (isController) {
+      rawData.volume.controllerFiles++;
+    }
+
     try {
       const ast = parser.parseCode(sourceCode, path.basename(file));
 
       let useStatementsCount = 0;
+      let includeStatementsCount = 0;
 
       walkPhpAst(ast, (node, depth, isElseIf) => {
         if (node.kind === "useitem") useStatementsCount++;
+        if (node.kind === "include") includeStatementsCount++;
 
         if (
           NESTING_CONTROL_FLOW_TYPES.has(node.kind) &&
@@ -339,14 +624,23 @@ export async function extractPhpMetrics(repoPath) {
           if (
             isController &&
             node.kind === "method" &&
-            funcLoc > lRules.fatControllerMaxLoc
+            funcLoc > techRules.fatControllerMaxLoc
           ) {
-            rawData.technology.laravel.fatControllers++;
+            if (isCi) {
+              rawData.technology.ci.fatControllers++;
+            } else {
+              rawData.technology.laravel.fatControllers++;
+            }
           }
         }
       });
 
-      if (useStatementsCount > maxCoupling) {
+      const dependencyCount =
+        useStatementsCount +
+        includeStatementsCount +
+        (isCi && ciVariant === "ci3" ? countCi3DependencyLoads(sourceCode) : 0);
+
+      if (dependencyCount > maxCoupling) {
         rawData.universal.highCouplingFiles++;
       }
 
@@ -359,12 +653,18 @@ export async function extractPhpMetrics(repoPath) {
   });
 
   // Scan CSS/SCSS custom (Web Quality)
-  const cssFiles = globSync("{resources,public/css}/**/*.{css,scss}", {
+  const cssGlob = isCi
+    ? "{resources,public/css,public/assets,assets,css}/**/*.{css,scss}"
+    : "{resources,public/css}/**/*.{css,scss}";
+
+  const cssFiles = globSync(cssGlob, {
     cwd: repoPath,
     ignore: [
       "**/vendor/**",
       "**/node_modules/**",
       "**/storage/**",
+      "**/writable/**",
+      "**/system/**",
       "**/*.min.css",
     ],
     absolute: true,
@@ -376,17 +676,24 @@ export async function extractPhpMetrics(repoPath) {
 
     const sourceCode = fs.readFileSync(file, "utf-8");
     rawData.totalLoc += sourceCode.split("\n").length;
+    rawData.volume.uiFiles++;
 
     const cssIssues = analyzeCss(sourceCode);
     rawData.universal.webQualityIssues += cssIssues.cssImportantCount;
   });
 
-  // Scan JS/TS custom di resources/js (Monolith frontend code)
-  const jsFiles = globSync("resources/js/**/*.{js,jsx,ts,tsx}", {
+  // Scan JS/TS custom (Monolith frontend code)
+  const jsGlob = isCi
+    ? "{resources/js,public/js,public/assets,assets/js,js}/**/*.{js,jsx,ts,tsx}"
+    : "resources/js/**/*.{js,jsx,ts,tsx}";
+
+  const jsFiles = globSync(jsGlob, {
     cwd: repoPath,
     ignore: [
       "**/vendor/**",
       "**/node_modules/**",
+      "**/writable/**",
+      "**/system/**",
       "**/*.min.js",
       "**/*.d.ts",
       "**/bootstrap.js",
@@ -401,6 +708,7 @@ export async function extractPhpMetrics(repoPath) {
     const ext = path.extname(file);
     const sourceCode = fs.readFileSync(file, "utf-8");
     rawData.totalLoc += sourceCode.split("\n").length;
+    rawData.volume.codeFiles++;
 
     const extractedFuncs = analyzeJsComplexity(
       sourceCode,
