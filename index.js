@@ -45,7 +45,7 @@ async function runAutoGrader() {
                 }
             }
 
-            const { repoPath, statusBuild, category: detectedCategory } = await processRepository(teamName, repoUrl);
+            const { repoPath, statusBuild, category: detectedCategory, runtimeInfo } = await processRepository(teamName, repoUrl);
 
             const isValidCsvCategory = VALID_CSV_CATEGORIES.has(csvCategory);
             const finalCategory = isValidCsvCategory ? csvCategory : detectedCategory;
@@ -54,7 +54,7 @@ async function runAutoGrader() {
 
             if (rawMetrics) {
                 console.log(`\n=== METRICS REPORT: [${teamName}] ===`);
-                console.log(JSON.stringify({ finalCategory, finalScore, flags, scoreBreakdown, ...rawMetrics }, null, 2));
+                console.log(JSON.stringify({ finalCategory, finalScore, flags, runtimeInfo, scoreBreakdown, ...rawMetrics }, null, 2));
             }
 
             finalResults.push({
