@@ -19,35 +19,41 @@ export const GRADING_CONFIG = {
         },
         rules: {
             duplication: {
-                maxTolerance: 3,         // Toleransi duplikasi 3%
-                severeThreshold: 35,     // Di atas 35% masuk indikasi plagiarisme/flagging
-                penaltyPerPercent: 3     // -3 Poin per 1% kelebihan
+                maxTolerance: 3,           // Toleransi duplikasi 3%
+                severeThreshold: 35,       // Di atas 35% diberi flag HIGH_DUP
+                penaltyPerPercent: 3       // -3 Quality Score per 1% kelebihan
             },
             complexity: {
-                safeMax: 5,              // Cyclomatic max 5 per fungsi
-                penaltyPerPoint: 3,      // -2 Poin per kelebihan poin kompleksitas
-                ratioPenaltyMax: 35,     // Maksimal 35% denda dari rasio fungsi
+                safeMax: 5,                // Cyclomatic max 5 per fungsi
+                minBaselineFuncs: 10,      // Baseline minimal jumlah fungsi (proyek kecil tetap stabil)
+                ratioPenaltyScale: 60,     // Skala penalti rasio fungsi di atas safeMax
+                avgExcessScale: 15         // Skala penalti rata-rata kelebihan complexity per fungsi
             },
             functionSize: {
-                idealMaxLoc: 40,         // Maksimal 40 baris per fungsi wajar
-                penaltyPer10Lines: 2,    // -2 Poin setiap kelebihan 10 baris
-                ratioPenaltyMax: 35,     // Maksimal 35% denda dari rasio fungsi
-                excessBlockSize: 10
+                idealMaxLoc: 40,           // Maksimal 40 baris per fungsi wajar
+                excessBlockSize: 10,       // Setiap kelebihan 10 baris dihitung 1 blok
+                minBaselineFuncs: 10,      // Baseline minimal jumlah fungsi
+                ratioPenaltyScale: 60,     // Skala penalti rasio fungsi di atas idealMaxLoc
+                avgExcessScale: 15         // Skala penalti rata-rata blok kelebihan per fungsi
             },
             nestingDepth: {
-                maxDepth: 3,             // Maksimal nesting 3 level (if dalam if dalam if)
-                penaltyPerDepth: 8       // -8 Poin per kelebihan level
+                maxDepth: 3,               // Maksimal nesting 3 level (if dalam if dalam if)
+                minBaselineFuncs: 10,      // Baseline minimal jumlah fungsi
+                penaltyPerUnit: 8          // Pada baseline 10 fungsi: -8 per pelanggaran
             },
             architecture: {
-                circularDepPenalty: 20,  // -10 Poin langsung jika ada circular
-                highCouplingPenalty: 10,
-                maxCoupling: 12          // Maksimal import dependencies per file
+                circularDepPenalty: 20,    // -20 Quality Score per circular dependency (selalu tegas)
+                maxCoupling: 12,           // Maksimal import dependencies per file
+                minBaselineFiles: 10,      // Baseline minimal jumlah file kode
+                highCouplingPenaltyPerUnit: 10 // Pada baseline 10 file: -10 per file high coupling
             },
             webQuality: {
-                penaltyPerIssue: 5       // Placeholder V3
+                minBaselineUiFiles: 5,     // Baseline minimal jumlah file UI/CSS
+                penaltyPerUnit: 5          // Pada baseline 5 file UI: -5 per isu
             },
             deadCode: {
-                penaltyPerItem: 4        // Placeholder V3
+                minBaselineFiles: 10,      // Baseline minimal jumlah file kode
+                penaltyPerUnit: 4          // Pada baseline 10 file: -4 per item
             }
         }
     },
@@ -57,38 +63,54 @@ export const GRADING_CONFIG = {
         react: {
             rules: {
                 godComponentThresholds: {
-                    minLoc: 250,         
-                    minHooks: 5,         
-                    minImports: 10  
+                    minLoc: 250,
+                    minHooks: 5,
+                    minImports: 10
                 },
-                riskPenalty: 25
+                minBaselineComponents: 4,
+                riskPenalty: 25            // Pada baseline 4 komponen: -25 per God Component
             }
         },
         vue: {
             rules: {
                 godComponentThresholds: {
-                    minLoc: 250,          
+                    minLoc: 250,
                     minReactivityCalls: 5, // ref, reactive, computed, watch, onMounted, dll.
                     minImports: 10,
                 },
-                godComponentPenalty: 25,
-                vForMissingKeyPenalty: 15,
-                directDomPenalty: 20,
+                minBaselineComponents: 4,
+                godComponentPenalty: 25,   // Pada baseline 4 komponen .vue: -25 per God Component
+                vForMissingKeyPenalty: 15, // Pada baseline 4 komponen .vue: -15 per v-for tanpa :key
+                directDomPenalty: 20,      // Pada baseline 4 komponen .vue: -20 per akses DOM langsung
             },
         },
         vanilla: {
             rules: {
-                inlineEventPenalty: 10,
-                inlineStylePenalty: 8,
-                globalPollutionPenalty: 15,// -15 Poin per variabel/fungsi tanpa scope module
-                domQueryInLoopPenalty: 25  // -25 Poin fatal jika querySelector ada di dalam for/while
+                minBaselineHtmlFiles: 2,
+                minBaselineJsFiles: 2,
+                inlineEventPenalty: 10,    // Pada baseline 2 file HTML: -10 per inline event
+                inlineStylePenalty: 8,     // Pada baseline 2 file HTML: -8 per inline style
+                globalPollutionPenalty: 15,// Pada baseline 2 file JS: -15 per file tanpa scope module
+                domQueryInLoopPenalty: 25  // Pada baseline 2 file JS: -25 per DOM query dalam loop
             }
         },
         laravel: {
             rules: {
-                fatControllerMaxLoc: 50, // Batas wajar baris kode di dalam satu method Controller
-                fatControllerPenalty: 25, // -25 Poin tiap pelanggaran Fat Controller
-                bladeLogicPenalty: 35     // -35 Poin jika pakai @php mentahan (logic berat) di dalam View
+                fatControllerMaxLoc: 50,   // Batas wajar baris kode di dalam satu method Controller
+                minBaselineControllers: 4,
+                fatControllerPenalty: 25,  // Pada baseline 4 controller: -25 per Fat Controller
+                minBaselineViews: 3,
+                bladeLogicPenalty: 35      // Pada baseline 3 view: -35 per pelanggaran @php/<?php di Blade
+            }
+        },
+        ci: {
+            rules: {
+                fatControllerMaxLoc: 50,   // Batas wajar baris kode di dalam satu method Controller
+                minBaselineControllers: 4,
+                fatControllerPenalty: 25,  // Pada baseline 4 controller: -25 per Fat Controller
+                minBaselineViews: 3,
+                viewLogicPenalty: 35,      // Pada baseline 3 view: -35 per pelanggaran logika PHP/MVC di View
+                maxViewPhpStatements: 6    // Batas statement prosedural non-rendering dalam 1 blok <?php di View
             }
         }
     },

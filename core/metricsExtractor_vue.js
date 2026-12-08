@@ -45,6 +45,11 @@ export async function extractVueMetrics(repoPath) {
 
   const rawData = {
     totalLoc: 0,
+    volume: {
+      codeFiles: 0,
+      uiFiles: 0,
+      vueComponents: 0,
+    },
     universal: {
       functions: [],
       nestingViolations: 0,
@@ -94,6 +99,9 @@ export async function extractVueMetrics(repoPath) {
 
     const isVueFile = ext === ".vue";
     if (isVueFile) {
+      rawData.volume.vueComponents++;
+      rawData.volume.codeFiles++;
+      rawData.volume.uiFiles++;
       try {
         const { descriptor, errors } = parseSfc(sourceCode, {
           filename: file,
@@ -199,13 +207,16 @@ export async function extractVueMetrics(repoPath) {
     }
 
     if (ext === ".html") {
+      rawData.volume.uiFiles++;
       const htmlIssues = analyzeHtml(sourceCode);
       rawData.universal.webQualityIssues +=
         htmlIssues.missingAlt + htmlIssues.duplicateIds;
     } else if (ext === ".css" || ext === ".scss") {
+      rawData.volume.uiFiles++;
       const cssIssues = analyzeCss(sourceCode);
       rawData.universal.webQualityIssues += cssIssues.cssImportantCount;
     } else if ([".js", ".jsx", ".ts", ".tsx"].includes(ext)) {
+      rawData.volume.codeFiles++;
       const extractedFuncs = analyzeJsComplexity(
         sourceCode,
         ext,

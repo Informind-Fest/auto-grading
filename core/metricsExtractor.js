@@ -67,6 +67,7 @@ export function analyzeHtml(sourceCode) {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\{\{--[\s\S]*?--\}\}/g, "");
   const safeMarkup = noComments
+    .replace(/<\?(?:php|=)[\s\S]*?\?>/gi, "__EXPR__")
     .replace(/\{\{[\s\S]*?\}\}/g, "__EXPR__")
     .replace(/\{!![\s\S]*?!!\}/g, "__EXPR__");
 
@@ -226,6 +227,13 @@ export function analyzeWithBabel(sourceCode, ext, options = {}) {
 function analyzeSyntaxAndTech(repoPath, category) {
   const rawData = {
     totalLoc: 0,
+    volume: {
+      codeFiles: 0,
+      uiFiles: 0,
+      reactComponents: 0,
+      htmlFiles: 0,
+      jsFiles: 0,
+    },
     universal: {
       functions: [],
       deadCodeCandidates: 0,
@@ -281,11 +289,14 @@ function analyzeSyntaxAndTech(repoPath, category) {
 
     // --- A. WEB QUALITY SENSOR AKTIF ---
     if (isHtml) {
+      rawData.volume.uiFiles++;
+      rawData.volume.htmlFiles++;
       const htmlIssues = analyzeHtml(sourceCode);
       rawData.universal.webQualityIssues +=
         htmlIssues.missingAlt + htmlIssues.duplicateIds;
     }
     if (isCss) {
+      rawData.volume.uiFiles++;
       const cssIssues = analyzeCss(sourceCode);
       rawData.universal.webQualityIssues += cssIssues.cssImportantCount;
     }
@@ -299,7 +310,19 @@ function analyzeSyntaxAndTech(repoPath, category) {
     }
 
     if (isJsOrTs) {
+      rawData.volume.codeFiles++;
+      rawData.volume.jsFiles++;
+
       if (isReact) {
+        const isReactComponentFile =
+          ext === ".jsx" ||
+          ext === ".tsx" ||
+          /\buse[A-Z][a-zA-Z0-9_]*\b/.test(sourceCode) ||
+          /<[A-Z][a-zA-Z0-9_]*/.test(sourceCode);
+        if (isReactComponentFile) {
+          rawData.volume.reactComponents++;
+        }
+
         const importsCount = (sourceCode.match(/^\s*import\s+(?!type\s)/gm) || []).length;
         const hooksCount = (
           sourceCode.match(/\buse[A-Z][a-zA-Z0-9_]*\b/g) || []
@@ -392,6 +415,7 @@ export async function extractAllMetrics(repoPath, category) {
 
   return {
     totalLoc: syntaxData.totalLoc,
+    volume: syntaxData.volume,
     universal: {
       functions: syntaxData.universal.functions,
       nestingViolations: syntaxData.universal.estimatedNestingViolations,

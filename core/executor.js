@@ -1,11 +1,13 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { spawn } from 'child_process';
 import { TEMP_DIR } from '../utils/fileManager.js';
 import { validatePhpSyntax } from './metricsExtractor_php.js';
 
 const CLONE_TIMEOUT_MS = 120000;
 const COMMAND_TIMEOUT_MS = 180000;
+const HEARTBEAT_INTERVAL_MS = 5000;
+const MAX_OUTPUT_LINES = 80;
 
 function validateGitHubUrl(repoUrl) {
     let url;
@@ -27,9 +29,11 @@ function validateGitHubUrl(repoUrl) {
     return url.toString().replace(/\/$/, "");
 }
 
-function isLaravelProject(repoPath) {
-    const artisanPath = path.join(repoPath, 'artisan');
-    if (fs.existsSync(artisanPath)) return true;
+export function detectPhpFramework(repoPath) {
+    // 1. Cek Laravel terlebih dahulu
+    if (fs.existsSync(path.join(repoPath, 'artisan'))) {
+        return 'laravel';
+    }
 
     const composerPath = path.join(repoPath, 'composer.json');
     if (fs.existsSync(composerPath)) {
@@ -39,22 +43,179 @@ function isLaravelProject(repoPath) {
                 ...composerData.require,
                 ...composerData['require-dev'],
             };
-            if (allComposerDeps['laravel/framework']) return true;
+            if (allComposerDeps['laravel/framework']) return 'laravel';
+            if (allComposerDeps['codeigniter4/framework']) return 'ci';
         } catch {
-            // Biarkan fallback jika composer.json rusak
+            // Lanjutkan ke deteksi struktur folder jika composer.json rusak
         }
     }
 
-    return false;
+    // 2. Cek CodeIgniter 4 (file spark atau struktur app/Config/App.php + app/Controllers)
+    if (
+        fs.existsSync(path.join(repoPath, 'spark')) ||
+        (fs.existsSync(path.join(repoPath, 'app', 'Config', 'App.php')) &&
+            fs.existsSync(path.join(repoPath, 'app', 'Controllers')))
+    ) {
+        return 'ci';
+    }
+
+    // 3. Cek CodeIgniter 3 (system/core/CodeIgniter.php atau application/controllers + system/autoload)
+    if (
+        fs.existsSync(path.join(repoPath, 'system', 'core', 'CodeIgniter.php')) ||
+        (fs.existsSync(path.join(repoPath, 'application', 'controllers')) &&
+            (fs.existsSync(path.join(repoPath, 'system')) ||
+                fs.existsSync(path.join(repoPath, 'application', 'config', 'autoload.php'))))
+    ) {
+        return 'ci';
+    }
+
+    return null;
 }
 
-function formatErrorSnippet(err) {
-    const raw = err?.stderr?.toString() || err?.stdout?.toString() || err?.message || 'Unknown error';
-    const lines = raw.trim().split(/\r?\n/).filter(Boolean);
-    return lines.slice(-5).join('\n');
+function killProcessTree(child) {
+    if (!child || !child.pid) return;
+
+    if (process.platform === 'win32') {
+        try {
+            const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+                stdio: 'ignore',
+                windowsHide: true,
+            });
+            killer.on('error', () => {
+                try { child.kill('SIGKILL'); } catch {}
+            });
+            killer.on('close', (code) => {
+                if (code !== 0) {
+                    try { child.kill('SIGKILL'); } catch {}
+                }
+            });
+            setTimeout(() => {
+                if (!child.killed) {
+                    try { child.kill('SIGKILL'); } catch {}
+                }
+            }, 500).unref();
+        } catch {
+            try { child.kill('SIGKILL'); } catch {}
+        }
+    } else {
+        try {
+            child.kill('SIGKILL');
+        } catch {
+            // Process mungkin sudah berhenti
+        }
+    }
 }
 
-export function processRepository(teamName, rawRepoUrl) {
+export function runCommandAsync(command, args, options = {}) {
+    const {
+        cwd = process.cwd(),
+        timeoutMs = COMMAND_TIMEOUT_MS,
+        label = command,
+        useShell = false,
+        extraEnv = {},
+    } = options;
+
+    return new Promise((resolve, reject) => {
+        const startTime = Date.now();
+        let settled = false;
+        let timedOut = false;
+        const outputLines = [];
+
+        const pushOutput = (chunk) => {
+            const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
+            for (const line of lines) {
+                outputLines.push(line);
+                if (outputLines.length > MAX_OUTPUT_LINES) {
+                    outputLines.shift();
+                }
+            }
+        };
+
+        const child = spawn(command, args, {
+            cwd,
+            shell: useShell,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+            env: {
+                ...process.env,
+                CI: 'true',
+                GIT_TERMINAL_PROMPT: '0',
+                npm_config_progress: 'false',
+                npm_config_audit: 'false',
+                npm_config_fund: 'false',
+                ...extraEnv,
+            },
+        });
+
+        child.stdout?.on('data', pushOutput);
+        child.stderr?.on('data', pushOutput);
+
+        const heartbeat = setInterval(() => {
+            const elapsedSec = Math.round((Date.now() - startTime) / 1000);
+            console.log(`  [${label}] masih berjalan... (${elapsedSec}s)`);
+        }, HEARTBEAT_INTERVAL_MS);
+
+        const timer = setTimeout(() => {
+            timedOut = true;
+            killProcessTree(child);
+            setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    cleanup();
+                    const tail = outputLines.slice(-8).join('\n');
+                    reject(
+                        new Error(
+                            `[${label}] Timeout setelah ${Math.round(timeoutMs / 1000)}s.${tail ? `\n${tail}` : ''}`,
+                        ),
+                    );
+                }
+            }, 1500).unref();
+        }, timeoutMs);
+
+        const cleanup = () => {
+            clearInterval(heartbeat);
+            clearTimeout(timer);
+        };
+
+        child.on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+        });
+
+        child.on('close', (code) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+
+            const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
+            const tail = outputLines.slice(-8).join('\n');
+
+            if (timedOut) {
+                reject(
+                    new Error(
+                        `[${label}] Timeout setelah ${Math.round(timeoutMs / 1000)}s.${tail ? `\n${tail}` : ''}`,
+                    ),
+                );
+                return;
+            }
+
+            if (code !== 0) {
+                reject(
+                    new Error(
+                        `[${label}] Keluar dengan kode ${code} (${durationSec}s).${tail ? `\n${tail}` : ''}`,
+                    ),
+                );
+                return;
+            }
+
+            resolve({ durationSec, output: tail });
+        });
+    });
+}
+
+export async function processRepository(teamName, rawRepoUrl) {
     console.log(`\nProcessing Team: [${teamName}]`);
     
     const safeTeamName = teamName
@@ -70,17 +231,20 @@ export function processRepository(teamName, rawRepoUrl) {
         const repoUrl = validateGitHubUrl(String(rawRepoUrl || "").trim());
 
         console.log(`Cloning Repository...`);
-        execSync(`git clone "${repoUrl}" "${repoPath}"`, {
-            stdio: 'pipe',
-            timeout: CLONE_TIMEOUT_MS,
-            windowsHide: true,
-        });
+        const cloneRes = await runCommandAsync(
+            'git',
+            ['clone', '--depth', '1', '--', repoUrl, repoPath],
+            { timeoutMs: CLONE_TIMEOUT_MS, label: 'git clone' },
+        );
+        console.log(`Clone selesai (${cloneRes.durationSec}s).`);
 
-        if (isLaravelProject(repoPath)) {
-            category = 'laravel';
-            console.log(`[Auto-Detect] Ekosistem PHP / Laravel ditemukan.`);
+        const phpFramework = detectPhpFramework(repoPath);
+        if (phpFramework) {
+            category = phpFramework;
+            const frameworkLabel = phpFramework === 'ci' ? 'CodeIgniter' : 'Laravel';
+            console.log(`[Auto-Detect] Ekosistem PHP / ${frameworkLabel} ditemukan.`);
 
-            const syntaxCheck = validatePhpSyntax(repoPath);
+            const syntaxCheck = validatePhpSyntax(repoPath, phpFramework);
             if (syntaxCheck.valid) {
                 statusBuild = 'PASS';
                 console.log(`Build Status: PASS (PHP Syntax Valid: ${syntaxCheck.scannedFiles} file)`);
@@ -135,31 +299,43 @@ export function processRepository(teamName, rawRepoUrl) {
             return { success: true, repoPath, statusBuild: 'FAIL', category };
         }
 
+        const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+        const useShell = process.platform === 'win32';
+
         console.log(`Installing dependencies...`);
         try {
-            execSync(`npm install`, {
-                cwd: repoPath,
-                stdio: 'pipe',
-                timeout: COMMAND_TIMEOUT_MS,
-                windowsHide: true,
-            });
+            const installRes = await runCommandAsync(
+                npmCmd,
+                ['install', '--no-audit', '--no-fund', '--prefer-offline'],
+                {
+                    cwd: repoPath,
+                    timeoutMs: COMMAND_TIMEOUT_MS,
+                    label: 'npm install',
+                    useShell,
+                },
+            );
+            console.log(`Dependencies ter-install (${installRes.durationSec}s).`);
         } catch (installError) {
             statusBuild = 'FAIL';
             console.log(`Build Status: FAIL (npm install gagal)`);
-            console.log(formatErrorSnippet(installError));
+            console.log(installError.message);
             return { success: true, repoPath, statusBuild, category };
         }
 
         console.log(`Testing build process...`);
         try {
             if (hasBuildScript) {
-                execSync(`npm run build`, {
-                    cwd: repoPath,
-                    stdio: 'pipe',
-                    timeout: COMMAND_TIMEOUT_MS,
-                    windowsHide: true,
-                });
-                console.log(`Build Status: PASS`);
+                const buildRes = await runCommandAsync(
+                    npmCmd,
+                    ['run', 'build'],
+                    {
+                        cwd: repoPath,
+                        timeoutMs: COMMAND_TIMEOUT_MS,
+                        label: 'npm run build',
+                        useShell,
+                    },
+                );
+                console.log(`Build Status: PASS (${buildRes.durationSec}s)`);
             } else {
                 console.log(`Build Status: PASS (Skipped: No build script in package.json)`);
             }
@@ -167,14 +343,14 @@ export function processRepository(teamName, rawRepoUrl) {
         } catch (buildError) {
             statusBuild = 'FAIL';
             console.log(`Build Status: FAIL (npm run build gagal)`);
-            console.log(formatErrorSnippet(buildError));
+            console.log(buildError.message);
         }
 
         return { success: true, repoPath, statusBuild, category };
 
     } catch (error) {
         console.log(`FAILED: Process stopped!`);
-        console.log(`Error Message: ${formatErrorSnippet(error)}`);
+        console.log(`Error Message: ${error.message}`);
 
         return { success: false, repoPath, statusBuild: 'FAIL', category };
     }

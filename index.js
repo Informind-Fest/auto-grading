@@ -45,16 +45,16 @@ async function runAutoGrader() {
                 }
             }
 
-            const { repoPath, statusBuild, category: detectedCategory } = processRepository(teamName, repoUrl);
+            const { repoPath, statusBuild, category: detectedCategory } = await processRepository(teamName, repoUrl);
 
             const isValidCsvCategory = VALID_CSV_CATEGORIES.has(csvCategory);
             const finalCategory = isValidCsvCategory ? csvCategory : detectedCategory;
 
-            const { finalScore, rawMetrics } = await analyzeAndGrade(repoPath, statusBuild, finalCategory);
+            const { finalScore, rawMetrics, scoreBreakdown, flags } = await analyzeAndGrade(repoPath, statusBuild, finalCategory);
 
             if (rawMetrics) {
                 console.log(`\n=== METRICS REPORT: [${teamName}] ===`);
-                console.log(JSON.stringify({ finalCategory, finalScore, ...rawMetrics }, null, 2));
+                console.log(JSON.stringify({ finalCategory, finalScore, flags, scoreBreakdown, ...rawMetrics }, null, 2));
             }
 
             finalResults.push({
@@ -64,7 +64,8 @@ async function runAutoGrader() {
                 category: finalCategory,
                 repoUrl: {text: repoUrl, hyperlink: repoUrl},
                 statusBuild: statusBuild,
-                machineScore: finalScore
+                machineScore: finalScore,
+                flag: flags.length > 0 ? flags.join(', ') : '-'
             });
 
             if (fs.existsSync(repoPath)) {
