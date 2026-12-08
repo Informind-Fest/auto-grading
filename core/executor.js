@@ -2,14 +2,20 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import { TEMP_DIR } from '../utils/fileManager.js';
+import { GRADING_CONFIG } from '../config/gradingConfig.js';
 import { validatePhpSyntax } from './metricsExtractor_php.js';
+import { detectProjectEnvironment } from './envDetector.js';
+import {
+    checkDockerAvailable,
+    runAdaptiveDockerBuild,
+} from './dockerRunner.js';
 
 const CLONE_TIMEOUT_MS = 120000;
 const COMMAND_TIMEOUT_MS = 180000;
 const HEARTBEAT_INTERVAL_MS = 5000;
 const MAX_OUTPUT_LINES = 80;
 
-function validateGitHubUrl(repoUrl) {
+export function validateGitHubUrl(repoUrl) {
     let url;
     try {
         url = new URL(repoUrl);
@@ -25,7 +31,9 @@ function validateGitHubUrl(repoUrl) {
     }
 
     const parts = url.pathname.split("/").filter(Boolean);
-    if (parts.length < 2) throw new Error("URL harus menunjuk ke repository.");
+    if (parts.length !== 2) {
+        throw new Error("URL harus menunjuk langsung ke root repository (format: https://github.com/user/repo).");
+    }
     return url.toString().replace(/\/$/, "");
 }
 
@@ -215,6 +223,114 @@ export function runCommandAsync(command, args, options = {}) {
     });
 }
 
+async function runLocalJsBuild(repoPath, hasBuildScript) {
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const useShell = process.platform === 'win32';
+
+    console.log(`[Local Runner] Installing dependencies...`);
+    try {
+        const installRes = await runCommandAsync(
+            npmCmd,
+            ['install', '--no-audit', '--no-fund', '--prefer-offline'],
+            {
+                cwd: repoPath,
+                timeoutMs: COMMAND_TIMEOUT_MS,
+                label: 'npm install',
+                useShell,
+            },
+        );
+        console.log(`Dependencies ter-install (${installRes.durationSec}s).`);
+    } catch (installError) {
+        console.log(`Build Status: FAIL (npm install gagal)`);
+        console.log(installError.message);
+        return { statusBuild: 'FAIL', runner: 'local', nodeUsed: process.version };
+    }
+
+    console.log(`[Local Runner] Testing build process...`);
+    try {
+        if (hasBuildScript) {
+            const buildRes = await runCommandAsync(
+                npmCmd,
+                ['run', 'build'],
+                {
+                    cwd: repoPath,
+                    timeoutMs: COMMAND_TIMEOUT_MS,
+                    label: 'npm run build',
+                    useShell,
+                },
+            );
+            console.log(`Build Status: PASS (${buildRes.durationSec}s)`);
+        } else {
+            console.log(`Build Status: PASS (Skipped: No build script in package.json)`);
+        }
+        return { statusBuild: 'PASS', runner: 'local', nodeUsed: process.version };
+    } catch (buildError) {
+        console.log(`Build Status: FAIL (npm run build gagal)`);
+        console.log(buildError.message);
+        return { statusBuild: 'FAIL', runner: 'local', nodeUsed: process.version };
+    }
+}
+
+export async function runJsBuildStep(repoPath, packageData, hasBuildScript) {
+    const execCfg = GRADING_CONFIG.execution || {};
+    const envInfo = detectProjectEnvironment(repoPath, packageData);
+
+    console.log(
+        `[Env-Detect] Node target: v${envInfo.nodeMajor} (sumber: ${envInfo.source}${envInfo.rawSpec ? ` -> "${envInfo.rawSpec}"` : ''}) | Package Manager: ${envInfo.packageManager.name} (${envInfo.packageManager.source})`,
+    );
+
+    if (execCfg.buildRunner === 'docker') {
+        const dockerStatus = await checkDockerAvailable();
+        if (!dockerStatus.available) {
+            if (execCfg.fallbackToLocalIfNoDocker) {
+                console.log(`[Warning] ${dockerStatus.error} Fallback ke Local Runner...`);
+                const localRes = await runLocalJsBuild(repoPath, hasBuildScript);
+                return { ...localRes, envInfo };
+            }
+            console.log(`[Docker Error] ${dockerStatus.error}`);
+            return {
+                statusBuild: 'FAIL',
+                runner: 'docker',
+                nodeUsed: null,
+                envInfo,
+                error: dockerStatus.error,
+            };
+        }
+
+        const modeDesc = hasBuildScript ? 'install + build' : 'install (tanpa script build)';
+        console.log(`[Docker Runner] Menjalankan ${modeDesc} di container node:${envInfo.nodeMajor}-slim...`);
+
+        try {
+            const dockerRes = await runAdaptiveDockerBuild(repoPath, envInfo, hasBuildScript);
+            const fallbackNote = dockerRes.usedFallback ? ' [via fallback]' : '';
+            console.log(
+                `Build Status: PASS (Docker ${dockerRes.imageTag}${fallbackNote}, ${dockerRes.durationSec}s)`,
+            );
+            return {
+                statusBuild: 'PASS',
+                runner: 'docker',
+                nodeUsed: `v${dockerRes.nodeMajor}`,
+                imageTag: dockerRes.imageTag,
+                usedFallback: Boolean(dockerRes.usedFallback),
+                envInfo,
+            };
+        } catch (dockerErr) {
+            console.log(`Build Status: FAIL (Docker build gagal)`);
+            console.log(dockerErr.message);
+            return {
+                statusBuild: 'FAIL',
+                runner: 'docker',
+                nodeUsed: `v${envInfo.nodeMajor}`,
+                envInfo,
+                error: dockerErr.message,
+            };
+        }
+    }
+
+    const localRes = await runLocalJsBuild(repoPath, hasBuildScript);
+    return { ...localRes, envInfo };
+}
+
 export async function processRepository(teamName, rawRepoUrl) {
     console.log(`\nProcessing Team: [${teamName}]`);
     
@@ -260,7 +376,7 @@ export async function processRepository(teamName, rawRepoUrl) {
                 }
             }
 
-            return { success: true, repoPath, statusBuild, category };
+            return { success: true, repoPath, statusBuild, category, runtimeInfo: null };
         }
 
         const packageJsonPath = path.join(repoPath, 'package.json');
@@ -269,12 +385,13 @@ export async function processRepository(teamName, rawRepoUrl) {
             statusBuild = 'PASS';
             console.log(`[Auto-Detect] Tidak ada package.json, diasumsikan Vanilla JS murni.`);
             console.log(`Build Status: PASS (Skipped: No build step needed for Pure Vanilla JS)`);
-            return { success: true, repoPath, statusBuild, category };
+            return { success: true, repoPath, statusBuild, category, runtimeInfo: null };
         }
 
+        let packageData = null;
         let hasBuildScript = false;
         try {
-            const packageData = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
+            packageData = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8'));
             const allDeps = { ...packageData.dependencies, ...packageData.devDependencies };
 
             const isReactProject = Boolean(allDeps['react'] || allDeps['react-dom'] || allDeps['next']);
@@ -296,62 +413,29 @@ export async function processRepository(teamName, rawRepoUrl) {
             }
         } catch (pkgError) {
             console.log(`[Error] Gagal membaca package.json: ${pkgError.message}`);
-            return { success: true, repoPath, statusBuild: 'FAIL', category };
+            return { success: true, repoPath, statusBuild: 'FAIL', category, runtimeInfo: null };
         }
 
-        const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-        const useShell = process.platform === 'win32';
+        const buildResult = await runJsBuildStep(repoPath, packageData, hasBuildScript);
+        statusBuild = buildResult.statusBuild;
 
-        console.log(`Installing dependencies...`);
-        try {
-            const installRes = await runCommandAsync(
-                npmCmd,
-                ['install', '--no-audit', '--no-fund', '--prefer-offline'],
-                {
-                    cwd: repoPath,
-                    timeoutMs: COMMAND_TIMEOUT_MS,
-                    label: 'npm install',
-                    useShell,
-                },
-            );
-            console.log(`Dependencies ter-install (${installRes.durationSec}s).`);
-        } catch (installError) {
-            statusBuild = 'FAIL';
-            console.log(`Build Status: FAIL (npm install gagal)`);
-            console.log(installError.message);
-            return { success: true, repoPath, statusBuild, category };
-        }
-
-        console.log(`Testing build process...`);
-        try {
-            if (hasBuildScript) {
-                const buildRes = await runCommandAsync(
-                    npmCmd,
-                    ['run', 'build'],
-                    {
-                        cwd: repoPath,
-                        timeoutMs: COMMAND_TIMEOUT_MS,
-                        label: 'npm run build',
-                        useShell,
-                    },
-                );
-                console.log(`Build Status: PASS (${buildRes.durationSec}s)`);
-            } else {
-                console.log(`Build Status: PASS (Skipped: No build script in package.json)`);
-            }
-            statusBuild = 'PASS';
-        } catch (buildError) {
-            statusBuild = 'FAIL';
-            console.log(`Build Status: FAIL (npm run build gagal)`);
-            console.log(buildError.message);
-        }
-
-        return { success: true, repoPath, statusBuild, category };
+        return {
+            success: true,
+            repoPath,
+            statusBuild,
+            category,
+            runtimeInfo: {
+                runner: buildResult.runner,
+                nodeUsed: buildResult.nodeUsed,
+                packageManager: buildResult.envInfo?.packageManager?.name || 'npm',
+                usedFallback: Boolean(buildResult.usedFallback),
+            },
+        };
 
     } catch (error) {
         console.log(`FAILED: Process stopped!`);
         console.log(`Error Message: ${error.message}`);
 
-        return { success: false, repoPath, statusBuild: 'FAIL', category };
+        return { success: false, repoPath, statusBuild: 'FAIL', category, runtimeInfo: null };
     }
 }

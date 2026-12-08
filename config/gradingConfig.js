@@ -1,4 +1,24 @@
 export const GRADING_CONFIG = {
+    execution: {
+        buildRunner: "docker",             // "docker" (multi-Node terisolasi) | "local" (host langsung)
+        fallbackToLocalIfNoDocker: false,  // Jika false, gagal jelas saat Docker tidak berjalan
+        defaultNodeMajor: 22,              // Versi Node default jika repo tidak menentukan versi
+        supportedNodeMajors: [14, 16, 18, 20, 22, 24],
+        fallbackNodeMajors: [22, 20, 18, 16],
+        minNodeMajor: 14,
+        maxNodeMajor: 24,
+        docker: {
+            imageVariant: "slim",          // node:<major>-slim (Debian/glibc, stabil untuk Vite/Next/SWC)
+            cpus: "2",
+            memory: "2g",
+            pidsLimit: 256,
+            useCacheVolume: true,
+            cacheVolumeName: "informind-grader-pkg-cache",
+            timeoutMs: 240000,             // 4 menit untuk install + build di container
+            pullTimeoutMs: 180000          // 3 menit untuk pull image baru
+        }
+    },
+
     hardGates: {
         requireBuild: true,
         requireDepInstall: true,
